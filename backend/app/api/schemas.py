@@ -114,3 +114,4 @@ class DrillNextRequest(BaseModel):
 class DrillAttemptRequest(BaseModel):
     node_id: int
     attempted_move_uci: str
+    assisted: bool = False

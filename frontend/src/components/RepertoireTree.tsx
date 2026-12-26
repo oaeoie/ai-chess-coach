@@ -71,20 +71,42 @@ export function RepertoireTree({
     }
   }
 
+  const [treeError, setTreeError] = useState<string | null>(null);
+
   async function handleSaveEdit(nodeId: number) {
-    await apiClient.updateNode(nodeId, { comment_title: editTitle, comment_body: editBody });
-    setEditingId(null);
-    onRefresh();
+    setTreeError(null);
+    try {
+      await apiClient.updateNode(nodeId, { comment_title: editTitle, comment_body: editBody });
+      setEditingId(null);
+      onRefresh();
+    } catch (err) {
+      setTreeError((err as Error).message);
+    }
   }
 
   async function handlePromote(nodeId: number) {
-    await apiClient.reorderNode(nodeId, 0);
-    onRefresh();
+    setTreeError(null);
+    try {
+      await apiClient.reorderNode(nodeId, 0);
+      onRefresh();
+    } catch (err) {
+      setTreeError((err as Error).message);
+    }
   }
 
-  async function handleDelete(nodeId: number) {
-    await apiClient.deleteNode(nodeId);
-    onRefresh();
+  async function handleDelete(node: RepertoireNode) {
+    const childWarn =
+      node.children.length > 0 ? " (하위 분기 라인과 복습 기록도 함께 삭제됩니다)" : "";
+    if (typeof window !== "undefined" && !window.confirm(`${node.move_san} 라인을 삭제할까요?${childWarn}`)) {
+      return;
+    }
+    setTreeError(null);
+    try {
+      await apiClient.deleteNode(node.id);
+      onRefresh();
+    } catch (err) {
+      setTreeError((err as Error).message);
+    }
   }
 
   function renderNodes(items: RepertoireNode[], prefixUci: string[]) {
@@ -148,7 +170,7 @@ export function RepertoireTree({
                 className="danger"
                 style={{ padding: "2px 5px" }}
                 title="라인 삭제"
-                onClick={() => handleDelete(node.id)}
+                onClick={() => void handleDelete(node)}
               >
                 <Trash2 size={13} />
               </button>
@@ -172,7 +194,7 @@ export function RepertoireTree({
                 placeholder="상세 설명 노트"
               />
               <div className="btn-row" style={{ marginTop: 6 }}>
-                <button type="button" className="primary" onClick={() => handleSaveEdit(node.id)}>
+                <button type="button" className="primary" onClick={() => void handleSaveEdit(node.id)}>
                   저장
                 </button>
                 <button type="button" onClick={() => setEditingId(null)}>
@@ -196,11 +218,13 @@ export function RepertoireTree({
           <button type="button" disabled={!repertoireId} onClick={handleOpenImportPgn}>
             <Upload size={14} /> PGN 가져오기
           </button>
-          <button type="button" disabled={!repertoireId} onClick={handleExportPgn}>
+          <button type="button" disabled={!repertoireId} onClick={() => void handleExportPgn()}>
             <Download size={14} /> PGN 내보내기
           </button>
         </div>
       </div>
+
+      {treeError && <div className="blunder-alert" style={{ marginBottom: 8 }}>{treeError}</div>}
 
       {!repertoireId ? (
         <div className="muted">상단에서 레퍼토리를 선택하거나 새로 만들어 주세요.</div>

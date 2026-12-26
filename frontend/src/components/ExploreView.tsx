@@ -30,18 +30,33 @@ export interface ExploreViewProps {
 }
 
 function replayMoves(startFen: string, movesUci: string[], uptoPly: number): { fen: string; movesSan: string[] } {
-  const chess = new Chess(startFen);
+  let chess: Chess;
+  try {
+    chess = new Chess(startFen);
+  } catch {
+    chess = new Chess();
+  }
   const sanList: string[] = [];
   for (let i = 0; i < Math.min(uptoPly, movesUci.length); i++) {
     const uci = movesUci[i];
     const from = uci.slice(0, 2);
     const to = uci.slice(2, 4);
     const promotion = uci.length > 4 ? uci[4] : undefined;
-    const mv = chess.move({ from, to, promotion });
-    if (!mv) break;
-    sanList.push(mv.san);
+    try {
+      const mv = chess.move({ from, to, promotion });
+      if (!mv) break;
+      sanList.push(mv.san);
+    } catch {
+      break;
+    }
   }
   return { fen: chess.fen(), movesSan: sanList };
+}
+
+function extractPromotionPiece(piece?: string): "q" | "r" | "b" | "n" {
+  const ch = piece?.[1]?.toLowerCase();
+  if (ch === "r" || ch === "b" || ch === "n") return ch;
+  return "q";
 }
 
 export function ExploreView({
@@ -69,7 +84,7 @@ export function ExploreView({
   const [coachHighlights, setCoachHighlights] = useState<string[]>([]);
   const [coachLoading, setCoachLoading] = useState<boolean>(false);
   const [coachError, setCoachError] = useState<string | null>(null);
-  const [lastSummary, setLastSummary] = useState<{ title: string; body: string }>({ title: "", body: "" });
+  const [lastSummary, setLastSummary] = useState<{ fen: string; title: string; body: string } | null>(null);
 
   const [treeNodes, setTreeNodes] = useState<RepertoireNode[]>([]);
   const [openingQuery, setOpeningQuery] = useState("");
@@ -96,6 +111,10 @@ export function ExploreView({
 
   useEffect(() => {
     if (!initialPosition) return;
+    setCoachArrows([]);
+    setCoachHighlights([]);
+    setLastSummary(null);
+    setCoachMessages([]);
     if (initialPosition.movesUci.length > 0) {
       setStartFen(INITIAL_FEN);
       setIsStandardStart(true);
@@ -114,7 +133,20 @@ export function ExploreView({
     [startFen, movesUci, plyIndex],
   );
 
+  const currentFenRef = useRef(currentFen);
+  currentFenRef.current = currentFen;
+
   const currentMovesUci = useMemo(() => movesUci.slice(0, plyIndex), [movesUci, plyIndex]);
+
+  const clearPositionAnnotations = useCallback((clearChat = false) => {
+    setCoachArrows([]);
+    setCoachHighlights([]);
+    setLastSummary(null);
+    if (clearChat) {
+      setCoachMessages([]);
+      setCoachError(null);
+    }
+  }, []);
 
   const loadTree = useCallback(async () => {
     if (!activeRepertoireId) {
@@ -148,10 +180,8 @@ export function ExploreView({
             setAnalysis(res);
           }
         })
-        .catch((err) => {
-          if ((err as Error).name !== "AbortError") {
-            // Keep UI quiet on transient cancel/error
-          }
+        .catch(() => {
+          // Keep UI quiet on transient abort/offline
         })
         .finally(() => {
           if (!controller.signal.aborted) {
@@ -180,17 +210,24 @@ export function ExploreView({
     };
   }, [openingQuery, showOpeningMenu]);
 
-  function handlePieceDrop(sourceSquare: string, targetSquare: string): boolean {
-    const chess = new Chess(currentFen);
-    const move = chess.move({ from: sourceSquare, to: targetSquare, promotion: "q" });
-    if (!move) return false;
-    const uci = `${move.from}${move.to}${move.promotion ?? ""}`;
-    const nextMoves = [...currentMovesUci, uci];
-    setMovesUci(nextMoves);
-    setPlyIndex(nextMoves.length);
-    setCoachArrows([]);
-    setCoachHighlights([]);
-    return true;
+  function handlePieceDrop(sourceSquare: string, targetSquare: string, piece: string): boolean {
+    try {
+      const chess = new Chess(currentFen);
+      const move = chess.move({
+        from: sourceSquare,
+        to: targetSquare,
+        promotion: extractPromotionPiece(piece),
+      });
+      if (!move) return false;
+      const uci = `${move.from}${move.to}${move.promotion ?? ""}`;
+      const nextMoves = [...currentMovesUci, uci];
+      setMovesUci(nextMoves);
+      setPlyIndex(nextMoves.length);
+      clearPositionAnnotations(false);
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   function openModal(ref: React.RefObject<HTMLDialogElement | null>) {
@@ -216,8 +253,7 @@ export function ExploreView({
       setIsStandardStart(parsed.is_standard_start);
       setMovesUci(parsed.moves_uci);
       setPlyIndex(parsed.moves_uci.length);
-      setCoachArrows([]);
-      setCoachHighlights([]);
+      clearPositionAnnotations(true);
       closeModal(importDialogRef);
     } catch (err) {
       setImportError((err as Error).message);
@@ -225,6 +261,7 @@ export function ExploreView({
   }
 
   async function runCoach(mode: CoachMode, question?: string, candidateMoveUci?: string) {
+    const requestFen = currentFen;
     setCoachLoading(true);
     setCoachError(null);
     const userLabel =
@@ -241,7 +278,7 @@ export function ExploreView({
 
     try {
       const resp = await apiClient.askCoach({
-        fen: currentFen,
+        fen: requestFen,
         moves_uci: currentMovesUci,
         mode,
         elo: maiaElo,
@@ -252,13 +289,16 @@ export function ExploreView({
         history: coachMessages.slice(-6),
       });
       setCoachMessages((prev) => [...prev, { role: "coach", content: resp.markdown_ko }]);
-      setCoachArrows(resp.arrows);
-      setCoachHighlights(resp.highlights);
-      if (resp.summary_title || resp.summary_body) {
-        setLastSummary({
-          title: resp.summary_title ?? "",
-          body: resp.summary_body ?? resp.markdown_ko.slice(0, 220),
-        });
+      if (currentFenRef.current === requestFen) {
+        setCoachArrows(resp.arrows);
+        setCoachHighlights(resp.highlights);
+        if (resp.summary_title || resp.summary_body) {
+          setLastSummary({
+            fen: requestFen,
+            title: resp.summary_title ?? "",
+            body: resp.summary_body ?? resp.markdown_ko.slice(0, 220),
+          });
+        }
       }
     } catch (err) {
       setCoachError((err as Error).message);
@@ -341,8 +381,7 @@ export function ExploreView({
                       setPlyIndex(op.moves_uci.length);
                       setOpeningQuery(`${op.name_ko} (${op.eco})`);
                       setShowOpeningMenu(false);
-                      setCoachArrows([]);
-                      setCoachHighlights([]);
+                      clearPositionAnnotations(true);
                     }}
                   >
                     <strong>
@@ -362,15 +401,20 @@ export function ExploreView({
             highlights={coachHighlights}
             onPieceDrop={handlePieceDrop}
             onFlip={() => setOrientation((prev) => (prev === "white" ? "black" : "white"))}
-            onPrev={() => setPlyIndex((i) => Math.max(0, i - 1))}
-            onNext={() => setPlyIndex((i) => Math.min(movesUci.length, i + 1))}
+            onPrev={() => {
+              setPlyIndex((i) => Math.max(0, i - 1));
+              clearPositionAnnotations(false);
+            }}
+            onNext={() => {
+              setPlyIndex((i) => Math.min(movesUci.length, i + 1));
+              clearPositionAnnotations(false);
+            }}
             onReset={() => {
               setStartFen(INITIAL_FEN);
               setIsStandardStart(true);
               setMovesUci([]);
               setPlyIndex(0);
-              setCoachArrows([]);
-              setCoachHighlights([]);
+              clearPositionAnnotations(true);
             }}
             canPrev={plyIndex > 0}
             canNext={plyIndex < movesUci.length}
@@ -390,6 +434,7 @@ export function ExploreView({
             setIsStandardStart(true);
             setMovesUci(pathUci);
             setPlyIndex(pathUci.length);
+            setLastSummary(null);
             setCoachArrows(node.arrows || []);
             setCoachHighlights(node.highlights || []);
           }}
@@ -421,9 +466,11 @@ export function ExploreView({
           saveDisabledReason={saveDisabledReason}
           onQuickAction={(mode) => void runCoach(mode)}
           onSendQuestion={(q) => void runCoach("chat", q)}
+          onClearMessages={() => clearPositionAnnotations(true)}
           onOpenSaveDialog={() => {
-            setSaveTitle(lastSummary.title || analysis?.opening?.name_ko || "");
-            setSaveBody(lastSummary.body || "");
+            const matchedSummary = lastSummary && lastSummary.fen === currentFen ? lastSummary : null;
+            setSaveTitle(matchedSummary?.title || analysis?.opening?.name_ko || "");
+            setSaveBody(matchedSummary?.body || "");
             setSaveError(null);
             openModal(saveDialogRef);
           }}

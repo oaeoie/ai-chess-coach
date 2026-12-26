@@ -20,6 +20,13 @@ vi.mock("react-chessboard", () => ({
       >
         Play d4
       </button>
+      <button
+        type="button"
+        data-testid="drop-illegal"
+        onClick={() => props.onPieceDrop?.("e2", "e5", "wP")}
+      >
+        Play illegal
+      </button>
     </div>
   ),
 }));
@@ -143,5 +150,22 @@ describe("ExploreView", () => {
         }),
       );
     });
+  });
+
+  it("ignores illegal piece drops without throwing chess.js exceptions", () => {
+    render(
+      <ExploreView
+        repertoires={sampleRepertoires}
+        activeRepertoireId={1}
+        userRating={1200}
+        skillTier="intermediate"
+        maiaElo={1450}
+        onRepertoireChanged={vi.fn()}
+      />,
+    );
+
+    const beforeFen = screen.getByTestId("mock-chessboard").getAttribute("data-fen");
+    expect(() => fireEvent.click(screen.getByTestId("drop-illegal"))).not.toThrow();
+    expect(screen.getByTestId("mock-chessboard").getAttribute("data-fen")).toBe(beforeFen);
   });
 });

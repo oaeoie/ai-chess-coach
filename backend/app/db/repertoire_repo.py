@@ -262,15 +262,15 @@ class RepertoireRepository:
                     last_row = existing
                 else:
                     if parent_id is None:
-                        sib_count = conn.execute(
-                            "SELECT COUNT(*) AS c FROM repertoire_nodes WHERE repertoire_id = ? AND parent_id IS NULL",
+                        next_prio = conn.execute(
+                            "SELECT COALESCE(MAX(priority) + 1, 0) AS p FROM repertoire_nodes WHERE repertoire_id = ? AND parent_id IS NULL",
                             (repertoire_id,),
-                        ).fetchone()["c"]
+                        ).fetchone()["p"]
                     else:
-                        sib_count = conn.execute(
-                            "SELECT COUNT(*) AS c FROM repertoire_nodes WHERE repertoire_id = ? AND parent_id = ?",
+                        next_prio = conn.execute(
+                            "SELECT COALESCE(MAX(priority) + 1, 0) AS p FROM repertoire_nodes WHERE repertoire_id = ? AND parent_id = ?",
                             (repertoire_id, parent_id),
-                        ).fetchone()["c"]
+                        ).fetchone()["p"]
 
                     cur = conn.execute(
                         """
@@ -287,7 +287,7 @@ class RepertoireRepository:
                             uci,
                             fen,
                             norm_fen,
-                            int(sib_count),
+                            int(next_prio),
                             comment_title if is_leaf else "",
                             comment_body if is_leaf else "",
                             json.dumps(arrows or []) if is_leaf else "[]",
@@ -366,8 +366,30 @@ class RepertoireRepository:
 
     def delete_node(self, node_id: int) -> bool:
         with get_connection(self.db_path) as conn:
+            target = conn.execute(
+                "SELECT repertoire_id, parent_id FROM repertoire_nodes WHERE id = ?",
+                (node_id,),
+            ).fetchone()
+            if target is None:
+                return False
+            rep_id = int(target["repertoire_id"])
+            parent_id = target["parent_id"]
             cur = conn.execute("DELETE FROM repertoire_nodes WHERE id = ?", (node_id,))
-            return cur.rowcount > 0
+            if cur.rowcount == 0:
+                return False
+            if parent_id is None:
+                remaining = conn.execute(
+                    "SELECT id FROM repertoire_nodes WHERE repertoire_id = ? AND parent_id IS NULL ORDER BY priority ASC, id ASC",
+                    (rep_id,),
+                ).fetchall()
+            else:
+                remaining = conn.execute(
+                    "SELECT id FROM repertoire_nodes WHERE repertoire_id = ? AND parent_id = ? ORDER BY priority ASC, id ASC",
+                    (rep_id, parent_id),
+                ).fetchall()
+            for idx, row in enumerate(remaining):
+                conn.execute("UPDATE repertoire_nodes SET priority = ? WHERE id = ?", (idx, int(row["id"])))
+            return True
 
     def export_pgn(self, repertoire_id: int) -> str:
         rep = self.get_repertoire(repertoire_id)
@@ -399,24 +421,44 @@ class RepertoireRepository:
             raise ValueError("PGN 내용이 비어 있습니다.")
 
         stream = io.StringIO(text)
-        added_nodes = 0
-        parsed_any = False
-
+        games: list[chess.pgn.Game] = []
         while True:
             game = chess.pgn.read_game(stream)
             if game is None:
                 break
-            parsed_any = True
             header_fen = game.headers.get("FEN")
             if game.headers.get("SetUp") == "1" or (
                 header_fen and normalize_fen(header_fen) != _STANDARD_NORM_FEN
             ):
                 raise ValueError("표준 초기 포지션(1수)에서 시작하는 PGN만 레퍼토리로 가져올 수 있습니다.")
+            games.append(game)
 
-            def _walk(pgn_node: chess.pgn.GameNode, prefix_uci: list[str]) -> None:
-                nonlocal added_nodes
+        if not games:
+            raise ValueError("가져올 수 있는 유효한 PGN 수순을 찾지 못했습니다.")
+
+        now = datetime.now(timezone.utc).isoformat()
+        added_nodes = 0
+        total_visited = 0
+
+        with get_connection(self.db_path) as conn:
+            rep = conn.execute("SELECT id FROM repertoires WHERE id = ?", (repertoire_id,)).fetchone()
+            if rep is None:
+                raise ValueError(f"레퍼토리(id={repertoire_id})를 찾을 수 없습니다.")
+
+            def _walk(pgn_node: chess.pgn.GameNode, board: chess.Board, parent_id: int | None, ply: int) -> None:
+                nonlocal added_nodes, total_visited
                 for child in pgn_node.variations:
-                    next_path = [*prefix_uci, child.move.uci()]
+                    move = child.move
+                    if move not in board.legal_moves:
+                        continue
+                    total_visited += 1
+                    san = board.san(move)
+                    uci = move.uci()
+                    next_board = board.copy()
+                    next_board.push(move)
+                    fen = next_board.fen()
+                    norm_fen = normalize_fen(fen)
+
                     comment = _clean_pgn_comment(child.comment)
                     title = ""
                     body = ""
@@ -427,17 +469,60 @@ class RepertoireRepository:
                             title = comment
                         else:
                             body = comment
-                    self.save_line(
-                        repertoire_id=repertoire_id,
-                        moves_uci=next_path,
-                        comment_title=title,
-                        comment_body=body,
-                    )
-                    added_nodes += 1
-                    _walk(child, next_path)
 
-            _walk(game, [])
+                    if parent_id is None:
+                        existing = conn.execute(
+                            "SELECT * FROM repertoire_nodes WHERE repertoire_id = ? AND parent_id IS NULL AND move_uci = ?",
+                            (repertoire_id, uci),
+                        ).fetchone()
+                    else:
+                        existing = conn.execute(
+                            "SELECT * FROM repertoire_nodes WHERE repertoire_id = ? AND parent_id = ? AND move_uci = ?",
+                            (repertoire_id, parent_id, uci),
+                        ).fetchone()
 
-        if not parsed_any or added_nodes == 0:
-            raise ValueError("가져올 수 있는 유효한 PGN 수순을 찾지 못했습니다.")
+                    if existing is not None:
+                        node_id = int(existing["id"])
+                        if title or body:
+                            conn.execute(
+                                "UPDATE repertoire_nodes SET comment_title = ?, comment_body = ? WHERE id = ?",
+                                (
+                                    title if title else existing["comment_title"],
+                                    body if body else existing["comment_body"],
+                                    node_id,
+                                ),
+                            )
+                    else:
+                        if parent_id is None:
+                            next_prio = conn.execute(
+                                "SELECT COALESCE(MAX(priority) + 1, 0) AS p FROM repertoire_nodes WHERE repertoire_id = ? AND parent_id IS NULL",
+                                (repertoire_id,),
+                            ).fetchone()["p"]
+                        else:
+                            next_prio = conn.execute(
+                                "SELECT COALESCE(MAX(priority) + 1, 0) AS p FROM repertoire_nodes WHERE repertoire_id = ? AND parent_id = ?",
+                                (repertoire_id, parent_id),
+                            ).fetchone()["p"]
+                        cur = conn.execute(
+                            """
+                            INSERT INTO repertoire_nodes (
+                                repertoire_id, parent_id, ply, move_san, move_uci, fen, normalized_fen,
+                                priority, comment_title, comment_body
+                            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                            """,
+                            (repertoire_id, parent_id, ply, san, uci, fen, norm_fen, int(next_prio), title, body),
+                        )
+                        node_id = int(cur.lastrowid)
+                        added_nodes += 1
+
+                    _walk(child, next_board, node_id, ply + 1)
+
+            for game in games:
+                _walk(game, chess.Board(), None, 1)
+
+            if total_visited == 0:
+                raise ValueError("가져올 수 있는 유효한 PGN 수순을 찾지 못했습니다.")
+
+            conn.execute("UPDATE repertoires SET updated_at = ? WHERE id = ?", (now, repertoire_id))
+
         return added_nodes

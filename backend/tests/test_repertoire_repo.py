@@ -101,3 +101,32 @@ def test_special_moves_castling_en_passant_and_promotion_roundtrip(tmp_db_path):
     exported = repo.export_pgn(rep.id)
     assert "O-O" in exported
     assert "axb8=Q" in exported
+
+
+def test_delete_node_compacts_sibling_priorities(tmp_db_path):
+    init_db(tmp_db_path)
+    repo = RepertoireRepository(tmp_db_path)
+    rep = repo.create_repertoire("우선순위 테스트", "white")
+    n1 = repo.save_line(rep.id, ["e2e4", "e7e5", "g1f3"])
+    n2 = repo.save_line(rep.id, ["e2e4", "e7e5", "b1c3"])
+    assert n1.priority == 0 and n2.priority == 1
+
+    assert repo.delete_node(n1.id) is True
+    n3 = repo.save_line(rep.id, ["e2e4", "e7e5", "f2f4"])
+    tree = repo.get_tree(rep.id)
+    siblings = tree[0].children[0].children
+    assert [(s.move_uci, s.priority) for s in siblings] == [("b1c3", 0), ("f2f4", 1)]
+    assert n3.priority == 1
+
+
+def test_import_pgn_is_atomic_on_later_invalid_game(tmp_db_path):
+    init_db(tmp_db_path)
+    repo = RepertoireRepository(tmp_db_path)
+    rep = repo.create_repertoire("원자성 테스트", "white")
+    mixed_pgn = (
+        '1. e4 e5 2. Nf3 *\n\n'
+        '[SetUp "1"]\n[FEN "4k3/8/8/8/8/8/4P3/4K3 w - - 0 1"]\n\n1. e4 *'
+    )
+    with pytest.raises(ValueError, match="초기 포지션"):
+        repo.import_pgn(rep.id, mixed_pgn)
+    assert repo.get_tree(rep.id) == []

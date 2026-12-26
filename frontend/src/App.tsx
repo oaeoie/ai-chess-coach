@@ -19,6 +19,10 @@ export function App() {
     user_rating: 1200,
     maia_elo: 1450,
   });
+  const [ratingDraft, setRatingDraft] = useState<string>("1200");
+  const [maiaDraft, setMaiaDraft] = useState<number>(1450);
+  const [bannerError, setBannerError] = useState<string | null>(null);
+
   const [repertoires, setRepertoires] = useState<Repertoire[]>([]);
   const [activeRepId, setActiveRepId] = useState<number | null>(null);
   const [exploreSeed, setExploreSeed] = useState<{ movesUci: string[]; fen?: string } | null>(null);
@@ -27,6 +31,12 @@ export function App() {
   const [newRepSide, setNewRepSide] = useState<Side>("white");
   const [repError, setRepError] = useState<string | null>(null);
   const newRepDialogRef = useRef<HTMLDialogElement | null>(null);
+
+  const syncSettings = useCallback((next: AppSettings) => {
+    setSettings(next);
+    setRatingDraft(String(next.user_rating));
+    setMaiaDraft(next.maia_elo);
+  }, []);
 
   const loadRepertoires = useCallback(async () => {
     try {
@@ -37,35 +47,57 @@ export function App() {
         return list[0]?.id ?? null;
       });
     } catch {
-      // ignore initial error
+      // ignore initial load failure
     }
   }, []);
 
   useEffect(() => {
     apiClient.getHealth().then(setHealth).catch(() => {});
-    apiClient.getSettings().then(setSettings).catch(() => {});
+    apiClient.getSettings().then(syncSettings).catch(() => {});
     void loadRepertoires();
-  }, [loadRepertoires]);
+  }, [loadRepertoires, syncSettings]);
 
   async function handleSelectTier(tier: SkillTier) {
+    setBannerError(null);
     const preset = TIER_OPTIONS.find((t) => t.id === tier);
-    const updated = await apiClient.updateSettings({
-      skill_tier: tier,
-      user_rating: preset?.rating,
-    });
-    setSettings(updated);
+    try {
+      const updated = await apiClient.updateSettings({
+        skill_tier: tier,
+        user_rating: preset?.rating,
+      });
+      syncSettings(updated);
+    } catch (err) {
+      setBannerError((err as Error).message);
+    }
   }
 
-  async function handleRatingChange(raw: number) {
-    if (Number.isNaN(raw)) return;
-    const clamped = Math.max(600, Math.min(2200, raw));
-    const updated = await apiClient.updateSettings({ user_rating: clamped });
-    setSettings(updated);
+  async function commitRatingDraft() {
+    const parsed = Number(ratingDraft.trim());
+    if (!ratingDraft.trim() || Number.isNaN(parsed)) {
+      setRatingDraft(String(settings.user_rating));
+      return;
+    }
+    const clamped = Math.max(600, Math.min(2200, Math.round(parsed)));
+    setRatingDraft(String(clamped));
+    if (clamped === settings.user_rating) return;
+    setBannerError(null);
+    try {
+      const updated = await apiClient.updateSettings({ user_rating: clamped });
+      syncSettings(updated);
+    } catch (err) {
+      setBannerError((err as Error).message);
+    }
   }
 
-  async function handleMaiaEloChange(elo: number) {
-    const updated = await apiClient.updateSettings({ maia_elo: elo });
-    setSettings(updated);
+  async function commitMaiaElo(elo: number) {
+    if (elo === settings.maia_elo) return;
+    setBannerError(null);
+    try {
+      const updated = await apiClient.updateSettings({ maia_elo: elo });
+      syncSettings(updated);
+    } catch (err) {
+      setBannerError((err as Error).message);
+    }
   }
 
   function openNewRepModal() {
@@ -100,8 +132,21 @@ export function App() {
 
   async function handleDeleteActiveRepertoire() {
     if (!activeRepId) return;
-    await apiClient.deleteRepertoire(activeRepId);
-    await loadRepertoires();
+    const target = repertoires.find((r) => r.id === activeRepId);
+    const label = target ? `'${target.name}'` : "선택한";
+    if (
+      typeof window !== "undefined" &&
+      !window.confirm(`${label} 레퍼토리를 삭제할까요? 저장된 모든 수순과 복습 기록이 영구 삭제됩니다.`)
+    ) {
+      return;
+    }
+    setBannerError(null);
+    try {
+      await apiClient.deleteRepertoire(activeRepId);
+      await loadRepertoires();
+    } catch (err) {
+      setBannerError((err as Error).message);
+    }
   }
 
   return (
@@ -189,8 +234,14 @@ export function App() {
                 min={600}
                 max={2200}
                 step={50}
-                value={settings.user_rating}
-                onChange={(e) => void handleRatingChange(Number(e.target.value))}
+                value={ratingDraft}
+                onChange={(e) => setRatingDraft(e.target.value)}
+                onBlur={() => void commitRatingDraft()}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    void commitRatingDraft();
+                  }
+                }}
               />
             </label>
             <label style={{ display: "inline-flex", alignItems: "center", gap: 4 }} title="Maia-2 대상 Elo (1100~1900)">
@@ -200,11 +251,14 @@ export function App() {
                 min={1100}
                 max={1900}
                 step={50}
-                value={settings.maia_elo}
-                onChange={(e) => void handleMaiaEloChange(Number(e.target.value))}
+                value={maiaDraft}
+                onChange={(e) => setMaiaDraft(Number(e.target.value))}
+                onPointerUp={() => void commitMaiaElo(maiaDraft)}
+                onKeyUp={() => void commitMaiaElo(maiaDraft)}
+                onBlur={() => void commitMaiaElo(maiaDraft)}
                 style={{ width: 72 }}
               />
-              <span>{settings.maia_elo}</span>
+              <span>{maiaDraft}</span>
             </label>
           </div>
 
@@ -212,13 +266,13 @@ export function App() {
             <div className="status-pills">
               <span
                 className={`pill ${health.stockfish_available ? "ok" : "warn"}`}
-                title={health.stockfish_error || "Stockfish 연결됨"}
+                title={health.stockfish_available ? "Stockfish 연결됨" : health.stockfish_error || "bin/stockfish.exe를 배치하세요"}
               >
                 SF {health.stockfish_available ? "ON" : "미설치"}
               </span>
               <span
                 className={`pill ${health.maia_available ? "ok" : "warn"}`}
-                title={health.maia_error || "Maia-2 준비됨"}
+                title={health.maia_available ? "Maia-2 준비됨" : health.maia_error || "pip install maia2 로 설치하세요"}
               >
                 Maia {health.maia_available ? "ON" : "미설치"}
               </span>
@@ -232,6 +286,12 @@ export function App() {
           )}
         </div>
       </header>
+
+      {bannerError && (
+        <div className="blunder-alert" style={{ margin: "10px 18px 0" }}>
+          {bannerError}
+        </div>
+      )}
 
       <main style={{ flex: 1 }}>
         {tab === "explore" ? (

@@ -20,6 +20,7 @@ def api_drill_attempt(payload: DrillAttemptRequest, request: Request) -> Attempt
         return request.app.state.drill_scheduler.grade_attempt(
             node_id=payload.node_id,
             attempted_move_uci=payload.attempted_move_uci,
+            assisted=payload.assisted,
         )
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc

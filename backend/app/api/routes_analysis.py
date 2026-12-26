@@ -70,7 +70,10 @@ def api_parse_input(payload: ParseInputRequest) -> ParseInputResponse:
     if game is None:
         raise HTTPException(status_code=400, detail="유효한 PGN 또는 FEN 형식이 아닙니다.")
 
-    start_board = game.board()
+    try:
+        start_board = game.board()
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=f"PGN의 FEN 헤더가 올바르지 않습니다: {exc}") from exc
     start_fen = start_board.fen()
     is_std = normalize_fen(start_fen) == _STANDARD_NORM
 

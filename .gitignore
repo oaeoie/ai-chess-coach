@@ -17,6 +17,7 @@ venv/
 node_modules/
 frontend/dist/
 backend/static/
+*.tsbuildinfo
 
 # Local binaries & models
 bin/

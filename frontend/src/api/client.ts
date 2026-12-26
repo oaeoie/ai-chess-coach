@@ -177,10 +177,18 @@ export const apiClient = {
     });
   },
 
-  submitDrillAttempt(nodeId: number, attemptedMoveUci: string): Promise<AttemptResult> {
+  submitDrillAttempt(
+    nodeId: number,
+    attemptedMoveUci: string,
+    assisted = false,
+  ): Promise<AttemptResult> {
     return requestJson<AttemptResult>("/api/drill/attempt", {
       method: "POST",
-      body: JSON.stringify({ node_id: nodeId, attempted_move_uci: attemptedMoveUci }),
+      body: JSON.stringify({
+        node_id: nodeId,
+        attempted_move_uci: attemptedMoveUci,
+        assisted,
+      }),
     });
   },
 };

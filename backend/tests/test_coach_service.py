@@ -136,3 +136,43 @@ def test_coach_service_handles_missing_api_key_and_sanitizes_output(tmp_db_path)
     assert resp.highlights == ["d4"]
     assert resp.evaluated_candidate_san in {"Nc3", "c3"}
     assert "1200" in fake_llm.last_system_prompt
+
+
+def test_llm_answer_schema_has_typed_arrow_properties():
+    from app.coach.coach_service import _LLMAnswerSchema
+
+    schema = _LLMAnswerSchema.model_json_schema()
+    defs = schema.get("$defs", {})
+    arrow_def = defs.get("_LLMArrowSchema", {})
+    assert {"from_sq", "to_sq", "color"}.issubset(arrow_def.get("properties", {}).keys())
+
+
+def test_gemini_provider_calls_interactions_api_with_schema(monkeypatch):
+    from types import SimpleNamespace
+    import google.genai as genai
+    from app.coach.coach_service import _LLMAnswerSchema
+    from app.coach.gemini_provider import GeminiProvider
+
+    captured = {}
+
+    class _FakeInteractions:
+        def create(self, **kwargs):
+            captured.update(kwargs)
+            return SimpleNamespace(
+                output_text='{"markdown_ko":"테스트","summary_title":null,"summary_body":null,"arrows":[{"from_sq":"e2","to_sq":"e4","color":"green"}],"highlights":["e4"]}'
+            )
+
+    class _FakeClient:
+        def __init__(self, api_key: str):
+            captured["api_key"] = api_key
+            self.interactions = _FakeInteractions()
+
+    monkeypatch.setattr(genai, "Client", _FakeClient)
+    provider = GeminiProvider(api_key="my-key", model="gemini-helium")
+    out = provider.generate_structured("SYS", "USER", _LLMAnswerSchema)
+    assert captured["api_key"] == "my-key"
+    assert captured["model"] == "gemini-helium"
+    assert captured["system_instruction"] == "SYS"
+    assert captured["store"] is False
+    assert captured["response_format"]["mime_type"] == "application/json"
+    assert out.markdown_ko == "테스트" and len(out.arrows) == 1

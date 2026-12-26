@@ -213,3 +213,40 @@ def test_explore_save_drill_coach_full_loop(tmp_path):
 
         maia_play = client.post("/api/maia/play", json={"fen": parsed["current_fen"], "elo": 1450}).json()
         assert maia_play["available"] is True and maia_play["move_uci"]
+
+
+def test_spa_blocks_path_traversal_outside_static_dir(tmp_path):
+    secret_env = tmp_path / ".env"
+    secret_env.write_text("GEMINI_API_KEY=SUPER_SECRET_KEY\n", encoding="utf-8")
+    static_dir = tmp_path / "static"
+    static_dir.mkdir()
+    (static_dir / "index.html").write_text("<html><body>SPA_OK</body></html>", encoding="utf-8")
+
+    settings = Settings(
+        stockfish_path=None,
+        gemini_api_key=None,
+        gemini_model="gemini-helium",
+        db_path=tmp_path / "sec.db",
+        maia_device="cpu",
+        maia_default_elo=1450,
+        lichess_stats_enabled=False,
+        project_root=tmp_path,
+    )
+    app = create_app(
+        settings=settings,
+        stockfish=_StubStockfish(),
+        maia=_StubMaia(),
+        llm_provider=None,
+        static_dir=static_dir,
+    )
+    with TestClient(app) as client:
+        resp = client.get("/%2e%2e/.env")
+        assert resp.status_code == 200
+        assert "SUPER_SECRET_KEY" not in resp.text
+        assert "SPA_OK" in resp.text
+
+        bad_pgn = client.post(
+            "/api/analysis/parse-input",
+            json={"text": '[SetUp "1"]\n[FEN "not-a-valid-fen"]\n\n1. e4 *'},
+        )
+        assert bad_pgn.status_code == 400

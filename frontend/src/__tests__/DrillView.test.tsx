@@ -19,6 +19,12 @@ vi.mock("react-chessboard", () => ({
       <button type="button" data-testid="drop-d7d5" onClick={() => props.onPieceDrop?.("d7", "d5", "bP")}>
         Play d5
       </button>
+      <button type="button" data-testid="drop-a2a3" onClick={() => props.onPieceDrop?.("a2", "a3", "wP")}>
+        Play a3
+      </button>
+      <button type="button" data-testid="drop-e2e4" onClick={() => props.onPieceDrop?.("e2", "e4", "wP")}>
+        Play e4
+      </button>
     </div>
   ),
 }));
@@ -203,5 +209,92 @@ describe("DrillView", () => {
 
     fireEvent.click(screen.getByRole("button", { name: /탐구 보드에서 분석하기/i }));
     expect(onJump).toHaveBeenCalledWith(expect.arrayContaining(["e2e4", "c7c6", "d2d4"]));
+  });
+
+  it("aligns playedMovesUci with fen_after when White line has trailing Black move and sends assisted=true on retry", async () => {
+    const whiteTrailingLine: DrillSessionLine = {
+      repertoire_id: 1,
+      repertoire_name: "이탈리안 백",
+      side: "white",
+      line_node_ids: [1, 2],
+      moves_uci: ["e2e4", "e7e5"],
+      due_count: 1,
+      steps: [
+        {
+          node_id: 1,
+          parent_node_id: null,
+          ply: 1,
+          fen_before: "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+          fen_after: "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1",
+          expected_move_uci: "e2e4",
+          expected_move_san: "e4",
+          alternative_moves_uci: [],
+          comment_title: "중앙 점유",
+          comment_body: "",
+          opponent_auto_moves: [],
+        },
+      ],
+    };
+    vi.spyOn(apiClient, "nextDrill").mockResolvedValue(whiteTrailingLine);
+    const submitSpy = vi
+      .spyOn(apiClient, "submitDrillAttempt")
+      .mockResolvedValueOnce({
+        outcome: "wrong",
+        message_ko: "오답",
+        expected_move_san: "e4",
+        expected_move_uci: "e2e4",
+        hint_title: "중앙 점유",
+        hint_body: "",
+        sm2_updated: true,
+      })
+      .mockResolvedValueOnce({
+        outcome: "correct",
+        message_ko: "확인",
+        expected_move_san: "e4",
+        expected_move_uci: "e2e4",
+        hint_title: "중앙 점유",
+        hint_body: "",
+        sm2_updated: false,
+      });
+    vi.spyOn(apiClient, "maiaPlay").mockResolvedValue({
+      available: true,
+      move_uci: "c7c5",
+      move_san: "c5",
+      probability: 0.4,
+    });
+    const onJump = vi.fn();
+
+    render(
+      <DrillView
+        repertoires={[{ id: 1, name: "이탈리안 백", side: "white", created_at: "", updated_at: "", node_count: 2 }]}
+        activeRepertoireId={1}
+        userRating={1200}
+        skillTier="intermediate"
+        maiaElo={1450}
+        onJumpToExplore={onJump}
+      />,
+    );
+
+    // Wait for line load
+    await waitFor(() => expect(screen.getByText(/이탈리안 백/)).toBeInTheDocument());
+    // Trigger an illegal move first (should not throw)
+    fireEvent.click(screen.getByTestId("drop-c7c6"));
+    expect(submitSpy).not.toHaveBeenCalled();
+
+    // Wrong White move -> sets assisted=true
+    fireEvent.click(screen.getByTestId("drop-a2a3"));
+    await waitFor(() => expect(submitSpy).toHaveBeenCalledWith(1, "a2a3", false));
+
+    // Retry with correct White move -> must pass assisted=true
+    fireEvent.click(screen.getByTestId("drop-e2e4"));
+    await waitFor(() => expect(submitSpy).toHaveBeenCalledWith(1, "e2e4", true));
+
+    // Start Maia sparring from ply 1 (e2e4) -> Maia plays c7c5 -> Jump to Explore gets ["e2e4", "c7c5"] (NOT ["e2e4", "e7e5", "c7c5"])
+    const sparBtn = await screen.findByRole("button", { name: /여기서 Maia와 이어두기/i });
+    fireEvent.click(sparBtn);
+    await waitFor(() => expect(screen.getByText(/Maia-2가 c5/)).toBeInTheDocument());
+
+    fireEvent.click(screen.getByRole("button", { name: /탐구 보드에서 분석하기/i }));
+    expect(onJump).toHaveBeenCalledWith(["e2e4", "c7c5"]);
   });
 });

@@ -148,6 +148,10 @@ class StockfishWorker:
 
         try:
             return self._executor.submit(_run).result()
+        except chess.engine.EngineTerminatedError as exc:
+            self._engine = None
+            self._error = f"Stockfish 프로세스가 종료되었습니다: {exc}"
+            return StockfishAnalysis(available=False, error=self._error, lines=[])
         except Exception as exc:
             return StockfishAnalysis(available=False, error=f"Stockfish 분석 오류: {exc}", lines=[])
 

@@ -226,6 +226,7 @@ class DrillScheduler:
         node_id: int,
         attempted_move_uci: str,
         now: datetime | None = None,
+        assisted: bool = False,
     ) -> AttemptResult:
         ref_now = now or datetime.now(timezone.utc)
         attempt_norm = attempted_move_uci.strip().lower()
@@ -241,6 +242,17 @@ class DrillScheduler:
             hint_body = str(row["comment_body"] or "")
 
             if attempt_norm == target_uci:
+                if assisted:
+                    return AttemptResult(
+                        outcome="correct",
+                        message_ko=f"정답 수({target_san})를 확인했습니다! 이 라인은 곧 다시 복습하게 유지할게요.",
+                        expected_move_san=target_san,
+                        expected_move_uci=target_uci,
+                        hint_title=hint_title,
+                        hint_body=hint_body,
+                        sm2_updated=False,
+                        next_due_at=row["next_due_at"],
+                    )
                 ease, interval, reps, lapses, next_due = _compute_sm2(
                     float(row["sm2_ease"]),
                     float(row["sm2_interval_days"]),

@@ -208,7 +208,11 @@ class AnalysisService:
         sf_result = self.stockfish.analyze(canonical_fen, multipv=multipv, time_limit_ms=400)
         maia_result = self.maia.predict(canonical_fen, elo=elo, top_k=5)
         blunders = self.detect_tempting_blunders(canonical_fen, sf_result, maia_result)
-        lichess_stats = self._get_lichess_stats(canonical_fen, ply=len(moves_uci), skill_tier=skill_tier)
+        lichess_stats = (
+            self._get_lichess_stats(canonical_fen, ply=len(moves_uci), skill_tier=skill_tier)
+            if board.fullmove_number <= 9
+            else []
+        )
 
         return PositionAnalysis(
             fen=canonical_fen,

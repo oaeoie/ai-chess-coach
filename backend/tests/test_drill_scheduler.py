@@ -78,3 +78,20 @@ def test_promotion_and_castling_move_matching_in_drill(tmp_db_path):
     res = scheduler.grade_attempt(promo.id, "A7B8Q", now=datetime(2026, 12, 26, tzinfo=timezone.utc))
     assert res.outcome == "correct"
     assert res.sm2_updated is True
+
+
+def test_assisted_retry_advances_without_erasing_sm2_lapse(tmp_db_path):
+    init_db(tmp_db_path)
+    repo = RepertoireRepository(tmp_db_path)
+    rep = repo.create_repertoire("복습 유지 테스트", "white")
+    node = repo.save_line(rep.id, ["e2e4", "e7e5", "g1f3"])
+    scheduler = DrillScheduler(tmp_db_path)
+    now = datetime(2026, 12, 26, tzinfo=timezone.utc)
+
+    wrong = scheduler.grade_attempt(node.id, "a2a3", now=now)
+    assert wrong.outcome == "wrong" and wrong.next_due_at == now.isoformat()
+
+    retry = scheduler.grade_attempt(node.id, "g1f3", now=now, assisted=True)
+    assert retry.outcome == "correct"
+    assert retry.sm2_updated is False
+    assert retry.next_due_at == now.isoformat()

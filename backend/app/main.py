@@ -115,7 +115,7 @@ def create_app(
     app.include_router(repertoire_router)
     app.include_router(drill_router)
 
-    resolved_static = static_dir or (Path(__file__).resolve().parents[1] / "static")
+    resolved_static = (static_dir or (Path(__file__).resolve().parents[1] / "static")).resolve()
     index_html = resolved_static / "index.html"
     if resolved_static.is_dir() and index_html.is_file():
         assets_dir = resolved_static / "assets"
@@ -124,14 +124,15 @@ def create_app(
 
         @app.get("/{full_path:path}")
         def serve_spa(full_path: str):
-            if full_path.startswith("api/"):
+            if full_path == "api" or full_path.startswith("api/"):
                 raise HTTPException(status_code=404, detail="Not found")
-            candidate = resolved_static / full_path
-            if full_path and candidate.is_file():
-                return FileResponse(str(candidate))
+            if full_path:
+                try:
+                    candidate = (resolved_static / full_path).resolve()
+                except (OSError, ValueError):
+                    candidate = None
+                if candidate is not None and candidate.is_relative_to(resolved_static) and candidate.is_file():
+                    return FileResponse(str(candidate))
             return FileResponse(str(index_html))
 
     return app
-
-
-app = create_app()

@@ -64,7 +64,11 @@ class MaiaWorker:
 
     @property
     def error(self) -> str | None:
-        return self._error
+        if self._error is not None:
+            return self._error
+        if not self.available:
+            return "Maia-2 미설치: pip install maia2 로 설치하면 인간 예측과 스파링이 활성화됩니다."
+        return None
 
     def _ensure_loaded(self) -> bool:
         if self._predictor is not None:

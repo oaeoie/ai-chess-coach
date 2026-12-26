@@ -10,6 +10,7 @@ import type {
   SkillTier,
 } from "../types/chess";
 import { ChessBoardPanel } from "./ChessBoardPanel";
+import { MarkdownText } from "./MarkdownText";
 
 export interface DrillViewProps {
   repertoires: Repertoire[];
@@ -18,6 +19,12 @@ export interface DrillViewProps {
   skillTier: SkillTier;
   maiaElo: number;
   onJumpToExplore: (movesUci: string[]) => void;
+}
+
+function extractPromotionPiece(piece?: string): "q" | "r" | "b" | "n" {
+  const ch = piece?.[1]?.toLowerCase();
+  if (ch === "r" || ch === "b" || ch === "n") return ch;
+  return "q";
 }
 
 export function DrillView({
@@ -37,6 +44,8 @@ export function DrillView({
 
   const [feedback, setFeedback] = useState<AttemptResult | null>(null);
   const [lastAttemptUci, setLastAttemptUci] = useState<string | null>(null);
+  const [stepAssisted, setStepAssisted] = useState<boolean>(false);
+  const [submittingAttempt, setSubmittingAttempt] = useState<boolean>(false);
   const [revealedAnswer, setRevealedAnswer] = useState<boolean>(false);
   const [aiExplanation, setAiExplanation] = useState<string | null>(null);
   const [aiLoading, setAiLoading] = useState<boolean>(false);
@@ -44,7 +53,15 @@ export function DrillView({
 
   const [lineCompleted, setLineCompleted] = useState<boolean>(false);
   const [sparringActive, setSparringActive] = useState<boolean>(false);
+  const [maiaThinking, setMaiaThinking] = useState<boolean>(false);
   const [sparringStatus, setSparringStatus] = useState<string | null>(null);
+
+  // Reset scope if selected repertoire was deleted
+  useEffect(() => {
+    if (scopeRepId !== "all" && !repertoires.some((r) => r.id === scopeRepId)) {
+      setScopeRepId(activeRepertoireId ?? "all");
+    }
+  }, [repertoires, scopeRepId, activeRepertoireId]);
 
   const applyStepBoard = useCallback((session: DrillSessionLine, idx: number) => {
     const step = session.steps[idx];
@@ -53,6 +70,7 @@ export function DrillView({
     setPlayedMovesUci(session.moves_uci.slice(0, step.ply - 1));
     setFeedback(null);
     setLastAttemptUci(null);
+    setStepAssisted(false);
     setRevealedAnswer(false);
     setAiExplanation(null);
     setAiError(null);
@@ -62,8 +80,10 @@ export function DrillView({
     setLoading(true);
     setLineCompleted(false);
     setSparringActive(false);
+    setMaiaThinking(false);
     setSparringStatus(null);
     setFeedback(null);
+    setStepAssisted(false);
     setAiExplanation(null);
     setAiError(null);
     try {
@@ -88,6 +108,7 @@ export function DrillView({
   const currentStep = line ? line.steps[stepIdx] ?? null : null;
 
   async function requestMaiaReply(currentFen: string, currentMoves: string[]) {
+    setMaiaThinking(true);
     setSparringStatus(`Maia-2 (Elo ${maiaElo})가 응수를 생각하는 중...`);
     try {
       const res = await apiClient.maiaPlay({ fen: currentFen, elo: maiaElo });
@@ -97,11 +118,16 @@ export function DrillView({
       }
       const chess = new Chess(currentFen);
       const uci = res.move_uci;
-      const mv = chess.move({
-        from: uci.slice(0, 2),
-        to: uci.slice(2, 4),
-        promotion: uci.length > 4 ? uci[4] : undefined,
-      });
+      let mv;
+      try {
+        mv = chess.move({
+          from: uci.slice(0, 2),
+          to: uci.slice(2, 4),
+          promotion: uci.length > 4 ? uci[4] : undefined,
+        });
+      } catch {
+        return;
+      }
       if (!mv) return;
       const nextMoves = [...currentMoves, uci];
       setFen(chess.fen());
@@ -111,13 +137,28 @@ export function DrillView({
       );
     } catch (err) {
       setSparringStatus((err as Error).message);
+    } finally {
+      setMaiaThinking(false);
     }
   }
 
-  function handlePieceDrop(sourceSquare: string, targetSquare: string): boolean {
-    if (!line) return false;
-    const chess = new Chess(fen);
-    const move = chess.move({ from: sourceSquare, to: targetSquare, promotion: "q" });
+  function handlePieceDrop(sourceSquare: string, targetSquare: string, piece: string): boolean {
+    if (!line || submittingAttempt || maiaThinking) return false;
+
+    let chess: Chess;
+    let move;
+    try {
+      chess = new Chess(fen);
+      const turnSide = chess.turn() === "w" ? "white" : "black";
+      if (turnSide !== line.side) return false;
+      move = chess.move({
+        from: sourceSquare,
+        to: targetSquare,
+        promotion: extractPromotionPiece(piece),
+      });
+    } catch {
+      return false;
+    }
     if (!move) return false;
     const uci = `${move.from}${move.to}${move.promotion ?? ""}`;
 
@@ -136,15 +177,19 @@ export function DrillView({
 
     if (lineCompleted || !currentStep) return false;
 
+    setSubmittingAttempt(true);
     setLastAttemptUci(uci);
-    setRevealedAnswer(false);
     setAiExplanation(null);
     setAiError(null);
 
     apiClient
-      .submitDrillAttempt(currentStep.node_id, uci)
+      .submitDrillAttempt(currentStep.node_id, uci, stepAssisted)
       .then((res) => {
         setFeedback(res);
+        if (res.outcome === "wrong") {
+          setStepAssisted(true);
+          return;
+        }
         if (res.outcome === "correct") {
           const nextIdx = stepIdx + 1;
           if (nextIdx < line.steps.length) {
@@ -152,14 +197,18 @@ export function DrillView({
             applyStepBoard(line, nextIdx);
             setFeedback(res);
           } else {
+            // Strictly align playedMovesUci with currentStep.fen_after (ply = currentStep.ply)
             setFen(currentStep.fen_after);
-            setPlayedMovesUci(line.moves_uci);
+            setPlayedMovesUci(line.moves_uci.slice(0, currentStep.ply));
             setLineCompleted(true);
           }
         }
       })
       .catch((err) => {
         setAiError((err as Error).message);
+      })
+      .finally(() => {
+        setSubmittingAttempt(false);
       });
 
     return true;
@@ -189,7 +238,7 @@ export function DrillView({
   }
 
   async function handleStartMaiaSparring() {
-    if (!line) return;
+    if (!line || maiaThinking) return;
     setSparringActive(true);
     const chess = new Chess(fen);
     const turnSide = chess.turn() === "w" ? "white" : "black";
@@ -273,7 +322,7 @@ export function DrillView({
                 {sparringActive
                   ? "Maia-2 스파링 모드 — 방금 복습한 오프닝의 전략적 플랜을 중반까지 직접 두어보세요."
                   : lineCompleted
-                    ? "저장된 라인을 끝까지 정확히 완료했습니다!"
+                    ? "저장된 라인을 끝까지 완료했습니다!"
                     : `${line.side === "white" ? "백" : "흑"} 차례입니다. 레퍼토리에 저장한 수를 보드에 두어보세요.`}
               </div>
 
@@ -298,7 +347,13 @@ export function DrillView({
 
                   {feedback.outcome === "wrong" && (
                     <div className="btn-row" style={{ marginTop: 10 }}>
-                      <button type="button" onClick={() => setRevealedAnswer(true)}>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setRevealedAnswer(true);
+                          setStepAssisted(true);
+                        }}
+                      >
                         <Eye size={14} /> 정답 보기
                       </button>
                       <button
@@ -324,7 +379,7 @@ export function DrillView({
               {aiError && <div className="blunder-alert">{aiError}</div>}
               {aiExplanation && (
                 <div className="msg coach" style={{ marginTop: 10 }}>
-                  {aiExplanation}
+                  <MarkdownText content={aiExplanation} />
                 </div>
               )}
 
@@ -337,7 +392,12 @@ export function DrillView({
               {(lineCompleted || sparringActive) && (
                 <div className="btn-row" style={{ marginTop: 14 }}>
                   {!sparringActive && (
-                    <button type="button" className="amber" onClick={() => void handleStartMaiaSparring()}>
+                    <button
+                      type="button"
+                      className="amber"
+                      disabled={maiaThinking}
+                      onClick={() => void handleStartMaiaSparring()}
+                    >
                       <Sparkles size={15} /> 여기서 Maia와 이어두기 (Elo {maiaElo})
                     </button>
                   )}

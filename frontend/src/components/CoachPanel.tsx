@@ -1,6 +1,7 @@
 import { useState } from "react";
-import { BookOpen, Send, Star } from "lucide-react";
+import { BookOpen, RotateCcw, Send, Star } from "lucide-react";
 import type { CoachMode, SkillTier } from "../types/chess";
+import { MarkdownText } from "./MarkdownText";
 
 export interface CoachMessage {
   role: "user" | "coach";
@@ -23,6 +24,7 @@ export interface CoachPanelProps {
   saveDisabledReason?: string;
   onQuickAction: (mode: CoachMode) => void;
   onSendQuestion: (question: string) => void;
+  onClearMessages?: () => void;
   onOpenSaveDialog: () => void;
 }
 
@@ -36,6 +38,7 @@ export function CoachPanel({
   saveDisabledReason,
   onQuickAction,
   onSendQuestion,
+  onClearMessages,
   onOpenSaveDialog,
 }: CoachPanelProps) {
   const [input, setInput] = useState("");
@@ -54,16 +57,23 @@ export function CoachPanel({
         <h2 className="card-title">
           <BookOpen size={17} /> AI 체스 코치 ({TIER_LABEL[skillTier]} · {userRating} 눈높이)
         </h2>
-        <button
-          type="button"
-          className="primary"
-          disabled={!canSaveToRepertoire}
-          title={saveDisabledReason}
-          onClick={onOpenSaveDialog}
-        >
-          <Star size={14} style={{ verticalAlign: "middle", marginRight: 4 }} />
-          현재 라인 + 설명 레퍼토리에 저장
-        </button>
+        <div className="btn-row">
+          {onClearMessages && messages.length > 0 && (
+            <button type="button" onClick={onClearMessages} title="대화 기록 비우기">
+              <RotateCcw size={13} /> 대화 초기화
+            </button>
+          )}
+          <button
+            type="button"
+            className="primary"
+            disabled={!canSaveToRepertoire}
+            title={saveDisabledReason}
+            onClick={onOpenSaveDialog}
+          >
+            <Star size={14} style={{ verticalAlign: "middle", marginRight: 4 }} />
+            현재 라인 + 설명 레퍼토리에 저장
+          </button>
+        </div>
       </div>
 
       <div className="btn-row">
@@ -89,7 +99,7 @@ export function CoachPanel({
         ) : (
           messages.map((msg, idx) => (
             <div key={idx} className={`msg ${msg.role}`}>
-              {msg.content}
+              {msg.role === "coach" ? <MarkdownText content={msg.content} /> : msg.content}
             </div>
           ))
         )}

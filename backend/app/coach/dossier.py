@@ -75,6 +75,7 @@ def build_dossier(
     stockfish: Any,
     elo: int = 1450,
     skill_tier: str = "intermediate",
+    mode: str = "plan",
     question: str | None = None,
     candidate_move_uci: str | None = None,
     expected_move_uci: str | None = None,
@@ -95,6 +96,12 @@ def build_dossier(
         mentioned = extract_mentioned_legal_move(canonical_fen, question)
         if mentioned is not None:
             target_cand_uci = mentioned.uci()
+    if not target_cand_uci and mode == "compare" and analysis.maia.available and analysis.maia.predictions:
+        sf_top_ucis = {line.move_uci for line in analysis.stockfish.lines}
+        for pred in analysis.maia.predictions:
+            if pred.move_uci not in sf_top_ucis:
+                target_cand_uci = pred.move_uci
+                break
 
     eval_candidate: EngineLine | None = None
     if target_cand_uci and getattr(stockfish, "available", False):
