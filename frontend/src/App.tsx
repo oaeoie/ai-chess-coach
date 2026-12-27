@@ -189,7 +189,10 @@ export function App() {
               className="select-input"
               aria-label="활성 레퍼토리"
               value={activeRepId ?? ""}
-              onChange={(e) => setActiveRepId(e.target.value ? Number(e.target.value) : null)}
+              onChange={(e) => {
+                setActiveRepId(e.target.value ? Number(e.target.value) : null);
+                setDrillChapterId(null);
+              }}
             >
               {repertoires.length === 0 ? (
                 <option value="">연구(레퍼토리) 없음</option>

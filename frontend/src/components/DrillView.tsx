@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Chess } from "chess.js";
 import { ArrowRight, BookOpen, Eye, HelpCircle, Play, Sparkles } from "lucide-react";
 import { apiClient } from "../api/client";
@@ -60,6 +60,7 @@ export function DrillView({
   const [sparringActive, setSparringActive] = useState<boolean>(false);
   const [maiaThinking, setMaiaThinking] = useState<boolean>(false);
   const [sparringStatus, setSparringStatus] = useState<string | null>(null);
+  const sessionEpochRef = useRef<number>(0);
 
   // Sync incoming initialChapterId / activeRepertoireId when jumping from a chapter
   useEffect(() => {
@@ -121,10 +122,12 @@ export function DrillView({
   }, []);
 
   const loadNextLine = useCallback(async () => {
+    const epoch = ++sessionEpochRef.current;
     setLoading(true);
     setLineCompleted(false);
     setSparringActive(false);
     setMaiaThinking(false);
+    setSubmittingAttempt(false);
     setSparringStatus(null);
     setFeedback(null);
     setStepAssisted(false);
@@ -134,6 +137,7 @@ export function DrillView({
       const repParam = scopeRepId === "all" ? null : scopeRepId;
       const chParam = repParam !== null && scopeChapterId !== "all" ? scopeChapterId : null;
       const next = await apiClient.nextDrill(repParam, chParam);
+      if (sessionEpochRef.current !== epoch) return;
       setLine(next);
       setStepIdx(0);
       if (next && next.steps.length > 0) {
@@ -143,7 +147,9 @@ export function DrillView({
         setPlayedMovesUci([]);
       }
     } finally {
-      setLoading(false);
+      if (sessionEpochRef.current === epoch) {
+        setLoading(false);
+      }
     }
   }, [scopeRepId, scopeChapterId, applyStepBoard]);
 
@@ -153,19 +159,21 @@ export function DrillView({
 
   const currentStep = line ? line.steps[stepIdx] ?? null : null;
 
-  async function requestMaiaReply(currentFen: string, currentMoves: string[]) {
+  async function requestMaiaReply(currentFen: string, currentMoves: string[], epoch: number) {
     setMaiaThinking(true);
     setSparringStatus(`Maia-2 (Elo ${maiaElo})가 응수를 생각하는 중...`);
     try {
       const res = await apiClient.maiaPlay({ fen: currentFen, elo: maiaElo });
+      if (sessionEpochRef.current !== epoch) return;
       if (!res.available || !res.move_uci) {
         setSparringStatus(res.error || "Maia-2 응수를 가져오지 못했습니다.");
         return;
       }
-      const chess = new Chess(currentFen);
       const uci = res.move_uci;
+      let chess: Chess;
       let mv;
       try {
+        chess = new Chess(currentFen);
         mv = chess.move({
           from: uci.slice(0, 2),
           to: uci.slice(2, 4),
@@ -182,14 +190,18 @@ export function DrillView({
         `Maia-2가 ${mv.san} (${Math.round((res.probability ?? 0) * 100)}%)를 두었습니다. 배운 전략 플랜을 이어서 실행해 보세요!`,
       );
     } catch (err) {
+      if (sessionEpochRef.current !== epoch) return;
       setSparringStatus((err as Error).message);
     } finally {
-      setMaiaThinking(false);
+      if (sessionEpochRef.current === epoch) {
+        setMaiaThinking(false);
+      }
     }
   }
 
   function handlePieceDrop(sourceSquare: string, targetSquare: string, piece: string): boolean {
     if (!line || submittingAttempt || maiaThinking) return false;
+    const epoch = sessionEpochRef.current;
 
     let chess: Chess;
     let move;
@@ -216,7 +228,7 @@ export function DrillView({
       if (chess.isGameOver()) {
         setSparringStatus("스파링 대국이 종료되었습니다!");
       } else {
-        void requestMaiaReply(nextFen, nextMoves);
+        void requestMaiaReply(nextFen, nextMoves, epoch);
       }
       return true;
     }
@@ -231,6 +243,7 @@ export function DrillView({
     apiClient
       .submitDrillAttempt(currentStep.node_id, uci, stepAssisted)
       .then((res) => {
+        if (sessionEpochRef.current !== epoch) return;
         setFeedback(res);
         if (res.outcome === "wrong") {
           setStepAssisted(true);
@@ -251,10 +264,13 @@ export function DrillView({
         }
       })
       .catch((err) => {
+        if (sessionEpochRef.current !== epoch) return;
         setAiError((err as Error).message);
       })
       .finally(() => {
-        setSubmittingAttempt(false);
+        if (sessionEpochRef.current === epoch) {
+          setSubmittingAttempt(false);
+        }
       });
 
     return true;
@@ -285,11 +301,17 @@ export function DrillView({
 
   async function handleStartMaiaSparring() {
     if (!line || maiaThinking) return;
+    const epoch = sessionEpochRef.current;
+    let chess: Chess;
+    try {
+      chess = new Chess(fen);
+    } catch {
+      return;
+    }
     setSparringActive(true);
-    const chess = new Chess(fen);
     const turnSide = chess.turn() === "w" ? "white" : "black";
     if (turnSide !== line.side && !chess.isGameOver()) {
-      await requestMaiaReply(fen, playedMovesUci);
+      await requestMaiaReply(fen, playedMovesUci, epoch);
     } else {
       setSparringStatus(`Maia-2 (Elo ${maiaElo})와 이어두기 시작! 당신 차례입니다.`);
     }

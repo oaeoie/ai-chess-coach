@@ -254,24 +254,29 @@ class ArchitectService:
                     canon_san, moves_uci = validate_seed_moves(ch.seed_moves_san)
                 except ValueError:
                     continue
-                clamped_plies = max(len(moves_uci), min(14, int(ch.target_plies or default_plies)))
+                canon_san = canon_san[:16]
+                moves_uci = moves_uci[:16]
+                requested_plies = int(ch.target_plies or default_plies)
+                clamped_plies = max(4, min(16, max(len(moves_uci), requested_plies)))
                 freq_note = ch.expected_frequency_note.strip()
                 if not freq_note:
                     freq_note = _infer_maia_frequency_note(moves_uci, bp_side, self.maia, maia_elo)
+                clean_title = (ch.title.strip() or f"챕터 {len(valid_chapters) + 1}")[:140]
                 valid_chapters.append(
                     BlueprintChapter(
-                        title=ch.title.strip() or f"챕터 {len(valid_chapters) + 1}",
-                        subtitle=ch.subtitle.strip(),
-                        theme=ch.theme.strip(),
+                        title=clean_title,
+                        subtitle=ch.subtitle.strip()[:240],
+                        theme=ch.theme.strip()[:64],
                         seed_moves_san=canon_san,
                         seed_moves_uci=moves_uci,
                         target_plies=clamped_plies,
-                        expected_frequency_note=freq_note,
+                        expected_frequency_note=freq_note[:120],
                     )
                 )
             if valid_chapters:
+                clean_rep_name = (raw.blueprint.repertoire_name.strip() or "새 오프닝 레퍼토리")[:120]
                 validated_blueprint = ChapterBlueprint(
-                    repertoire_name=raw.blueprint.repertoire_name.strip() or "새 오프닝 레퍼토리",
+                    repertoire_name=clean_rep_name,
                     side=bp_side,
                     chapters=valid_chapters,
                 )
@@ -301,18 +306,22 @@ class ArchitectService:
         if not chapters:
             raise ValueError("생성할 챕터를 최소 1개 이상 선택해 주세요.")
 
+        for ch_input in chapters[:8]:
+            if not ch_input.title.strip():
+                raise ValueError("챕터 제목은 비워 둘 수 없습니다.")
+
         if repertoire_id is not None:
             existing_rep = self.repo.get_repertoire(repertoire_id)
             if existing_rep is None:
                 raise ValueError(f"레퍼토리(id={repertoire_id})를 찾을 수 없습니다.")
             effective_side: Literal["white", "black"] = existing_rep.side
+            resolved_rep_name: str | None = None
         else:
             effective_side = side
-            if not (repertoire_name and repertoire_name.strip()):
-                repertoire_name = "새 오프닝 연구"
+            resolved_rep_name = (repertoire_name or "").strip()[:120] or "새 오프닝 연구"
 
-        # Phase A + Phase B: prepare and verify ALL chapters before writing to SQLite
-        prepared: list[tuple[GenerateChapterInput, list[ExpandedLine], _LLMChapterAnnotationsSchema]] = []
+        # Phase A + Phase B: prepare and verify ALL chapters before writing anything to SQLite
+        bundle_payload: list[dict[str, Any]] = []
         for ch_input in chapters[:8]:
             _canon_san, seed_uci = validate_seed_moves(ch_input.seed_moves_san)
             expanded_lines = expand_chapter_lines(
@@ -324,7 +333,7 @@ class ArchitectService:
                 target_plies=ch_input.target_plies,
                 max_sidelines=2,
             )
-            annotations = self._annotate_chapter(
+            ann_payload = self._annotate_chapter(
                 ch_input=ch_input,
                 side=effective_side,
                 lines=expanded_lines,
@@ -332,62 +341,52 @@ class ArchitectService:
                 skill_tier=skill_tier,
                 elo=elo,
             )
-            prepared.append((ch_input, expanded_lines, annotations))
-
-        # Persist to SQLite
-        if repertoire_id is not None:
-            rep = self.repo.get_repertoire(repertoire_id)
-            assert rep is not None
-        else:
-            rep = self.repo.create_repertoire(str(repertoire_name).strip(), effective_side)
-
-        results: list[GeneratedChapterResult] = []
-        for ch_input, expanded_lines, ann_payload in prepared:
-            subtitle = ch_input.subtitle.strip() or ann_payload.chapter_summary.strip()
-            created_ch = self.repo.create_chapter(
-                rep.id,
-                title=ch_input.title.strip(),
-                subtitle=subtitle,
-                theme=ch_input.theme.strip(),
-            )
-            for line in expanded_lines:
-                self.repo.save_line(rep.id, line.moves_uci, chapter_id=created_ch.id)
-
-            tree = self.repo.get_tree(rep.id, chapter_id=created_ch.id)
-            annotated_node_ids: set[int] = set()
+            annotations_by_path: dict[tuple[str, ...], dict[str, Any]] = {}
             for ann in ann_payload.annotations:
                 if ann.line_index < 0 or ann.line_index >= len(expanded_lines):
                     continue
                 target_line = expanded_lines[ann.line_index]
                 if ann.ply < 1 or ann.ply > len(target_line.moves_uci):
                     continue
-                node = _find_node_by_path(tree, target_line.moves_uci[: ann.ply])
-                if node is None:
-                    continue
                 clean_arrows, clean_highlights = sanitize_annotations(ann.arrows, ann.highlights)
                 title = ann.comment_title.strip()[:48]
                 body = ann.comment_body.strip()
                 if not title and not body:
                     continue
-                self.repo.update_node(
-                    node.id,
-                    comment_title=title,
-                    comment_body=body,
-                    arrows=[a.model_dump() for a in clean_arrows],
-                    highlights=clean_highlights,
-                )
-                annotated_node_ids.add(node.id)
+                path_key = tuple(target_line.moves_uci[: ann.ply])
+                annotations_by_path[path_key] = {
+                    "comment_title": title,
+                    "comment_body": body,
+                    "arrows": [a.model_dump() for a in clean_arrows],
+                    "highlights": clean_highlights,
+                }
 
-            refreshed_ch = self.repo.get_chapter(created_ch.id) or created_ch
-            results.append(
-                GeneratedChapterResult(
-                    chapter=refreshed_ch,
-                    lines_saved=len(expanded_lines),
-                    nodes_annotated=len(annotated_node_ids),
-                )
+            bundle_payload.append(
+                {
+                    "title": ch_input.title.strip()[:140],
+                    "subtitle": (ch_input.subtitle.strip() or ann_payload.chapter_summary.strip())[:240],
+                    "theme": ch_input.theme.strip()[:64],
+                    "lines_uci": [line.moves_uci for line in expanded_lines],
+                    "annotations_by_path": annotations_by_path,
+                }
             )
 
-        refreshed_rep = self.repo.get_repertoire(rep.id) or rep
+        # Persist repertoire, all chapters, all lines, and all annotations in ONE atomic transaction
+        refreshed_rep, saved_chapters = self.repo.save_chapters_bundle_atomic(
+            repertoire_id=repertoire_id,
+            repertoire_name=resolved_rep_name,
+            side=effective_side,
+            chapters_payload=bundle_payload,
+        )
+
+        results = [
+            GeneratedChapterResult(
+                chapter=ch,
+                lines_saved=lines_saved,
+                nodes_annotated=nodes_annotated,
+            )
+            for ch, lines_saved, nodes_annotated in saved_chapters
+        ]
         return GenerateChaptersResponse(repertoire=refreshed_rep, chapters=results)
 
     def _annotate_chapter(

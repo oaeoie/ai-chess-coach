@@ -141,6 +141,9 @@ def _migrate_v1_to_v2_chapters(db_path: Path) -> None:
         conn.execute("PRAGMA foreign_keys = OFF;")
         conn.execute("BEGIN IMMEDIATE;")
         try:
+            if not _needs_v2_chapter_migration(conn):
+                conn.execute("COMMIT;")
+                return
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS repertoire_chapters (
@@ -274,7 +277,8 @@ def _migrate_v1_to_v2_chapters(db_path: Path) -> None:
                 raise RuntimeError(f"v1->v2 migration foreign key check failed: {fk_errors}")
             conn.execute("COMMIT;")
         except Exception:
-            conn.execute("ROLLBACK;")
+            if conn.in_transaction:
+                conn.execute("ROLLBACK;")
             raise
         finally:
             conn.execute("PRAGMA foreign_keys = ON;")

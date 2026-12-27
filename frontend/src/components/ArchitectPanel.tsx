@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { CheckSquare, Loader2, Send, Sparkles, Wand2 } from "lucide-react";
 import { apiClient } from "../api/client";
 import type {
@@ -62,6 +62,7 @@ export function ArchitectPanel({
   const [generating, setGenerating] = useState(false);
   const [genError, setGenError] = useState<string | null>(null);
   const [genSuccess, setGenSuccess] = useState<string | null>(null);
+  const chatEpochRef = useRef(0);
 
   useEffect(() => {
     if (activeRepertoire) {
@@ -71,9 +72,15 @@ export function ArchitectPanel({
     }
   }, [activeRepertoire?.id, activeRepertoire?.side]);
 
+  const canAppend = Boolean(
+    activeRepertoire && blueprint && activeRepertoire.side === blueprint.side,
+  );
+  const effectiveTargetMode: "new" | "append" = canAppend ? targetMode : "new";
+
   async function sendPrompt(text: string) {
     const trimmed = text.trim();
     if (!trimmed || chatLoading || generating) return;
+    const epoch = ++chatEpochRef.current;
     setInput("");
     setChatError(null);
     setGenError(null);
@@ -93,6 +100,7 @@ export function ArchitectPanel({
         skill_tier: skillTier,
         maia_elo: maiaElo,
       });
+      if (chatEpochRef.current !== epoch) return;
       setMessages((prev) => [...prev, { role: "assistant", content: resp.reply_markdown_ko }]);
       setChoices(resp.suggested_choices || []);
       if (resp.blueprint && resp.blueprint.chapters.length > 0) {
@@ -106,9 +114,12 @@ export function ArchitectPanel({
         }
       }
     } catch (err) {
+      if (chatEpochRef.current !== epoch) return;
       setChatError((err as Error).message);
     } finally {
-      setChatLoading(false);
+      if (chatEpochRef.current === epoch) {
+        setChatLoading(false);
+      }
     }
   }
 
@@ -125,8 +136,7 @@ export function ArchitectPanel({
     setGenError(null);
     setGenSuccess(null);
     try {
-      const useAppend =
-        targetMode === "append" && activeRepertoire !== null && activeRepertoire.side === blueprint.side;
+      const useAppend = effectiveTargetMode === "append" && activeRepertoire !== null;
       const result = await apiClient.generateChapters({
         repertoire_id: useAppend ? activeRepertoire.id : null,
         repertoire_name: useAppend ? null : studyNameDraft.trim() || blueprint.repertoire_name,
@@ -178,14 +188,17 @@ export function ArchitectPanel({
           {messages.length > 0 && (
             <button
               type="button"
+              disabled={chatLoading || generating}
               style={{ marginLeft: "auto", fontSize: "0.78rem", padding: "3px 8px" }}
               onClick={() => {
+                chatEpochRef.current += 1;
                 setMessages([]);
                 setChoices([]);
                 setBlueprint(null);
                 setEditableChapters([]);
                 setGenSuccess(null);
                 setChatError(null);
+                setGenError(null);
               }}
             >
               새 대화
@@ -255,18 +268,18 @@ export function ArchitectPanel({
               <CheckSquare size={15} color="var(--accent)" />
               제안된 챕터 설계안 ({blueprint.side === "white" ? "♔ 백" : "♚ 흑"})
             </h4>
-            {activeRepertoire && activeRepertoire.side === blueprint.side && (
+            {canAppend && (
               <div className="btn-row">
                 <button
                   type="button"
-                  className={`tier-btn ${targetMode === "append" ? "active" : ""}`}
+                  className={`tier-btn ${effectiveTargetMode === "append" ? "active" : ""}`}
                   onClick={() => setTargetMode("append")}
                 >
                   현재 연구에 추가
                 </button>
                 <button
                   type="button"
-                  className={`tier-btn ${targetMode === "new" ? "active" : ""}`}
+                  className={`tier-btn ${effectiveTargetMode === "new" ? "active" : ""}`}
                   onClick={() => setTargetMode("new")}
                 >
                   새 연구로 만들기
@@ -275,11 +288,12 @@ export function ArchitectPanel({
             )}
           </div>
 
-          {targetMode === "new" ? (
+          {effectiveTargetMode === "new" ? (
             <label style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 8 }}>
               <span className="muted" style={{ whiteSpace: "nowrap" }}>연구 이름</span>
               <input
                 type="text"
+                maxLength={120}
                 value={studyNameDraft}
                 onChange={(e) => setStudyNameDraft(e.target.value)}
                 style={{
@@ -314,6 +328,7 @@ export function ArchitectPanel({
                 <div className="blueprint-row-body">
                   <input
                     type="text"
+                    maxLength={140}
                     className="blueprint-title-input"
                     value={ch.title}
                     onChange={(e) =>

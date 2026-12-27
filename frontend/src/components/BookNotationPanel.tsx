@@ -171,8 +171,13 @@ export function BookNotationPanel({
 
   async function handlePromote() {
     if (!activeNode) return;
-    await apiClient.reorderNode(activeNode.id, 0);
-    onRefresh();
+    setError(null);
+    try {
+      await apiClient.reorderNode(activeNode.id, 0);
+      onRefresh();
+    } catch (err) {
+      setError((err as Error).message);
+    }
   }
 
   async function handleDeleteNode() {
@@ -183,8 +188,13 @@ export function BookNotationPanel({
     ) {
       return;
     }
-    await apiClient.deleteNode(activeNode.id);
-    onRefresh();
+    setError(null);
+    try {
+      await apiClient.deleteNode(activeNode.id);
+      onRefresh();
+    } catch (err) {
+      setError((err as Error).message);
+    }
   }
 
   async function handleOpenExport() {

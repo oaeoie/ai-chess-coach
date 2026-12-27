@@ -203,4 +203,27 @@ describe("ExploreView", () => {
     fireEvent.keyDown(window, { key: "ArrowRight" });
     expect(screen.getByTestId("mock-chessboard").getAttribute("data-fen")).toBe(afterE4Fen);
   });
+
+  it("preserves ArchitectPanel input when switching to Position Coach tab and back", () => {
+    render(
+      <ExploreView
+        repertoires={sampleRepertoires}
+        activeRepertoireId={1}
+        userRating={1200}
+        skillTier="intermediate"
+        maiaElo={1450}
+        onRepertoireChanged={vi.fn()}
+      />,
+    );
+
+    const archInput = screen.getByPlaceholderText(/어떤 오프닝/i) as HTMLInputElement;
+    fireEvent.change(archInput, { target: { value: "이탈리안 공격형으로 짜줘" } });
+    expect(archInput.value).toBe("이탈리안 공격형으로 짜줘");
+
+    fireEvent.click(screen.getByRole("tab", { name: /포지션 코치/i }));
+    fireEvent.click(screen.getByRole("tab", { name: /레퍼토리 설계/i }));
+    expect((screen.getByPlaceholderText(/어떤 오프닝/i) as HTMLInputElement).value).toBe(
+      "이탈리안 공격형으로 짜줘",
+    );
+  });
 });

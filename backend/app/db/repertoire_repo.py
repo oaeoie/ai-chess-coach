@@ -802,3 +802,168 @@ class RepertoireRepository:
             conn.execute("UPDATE repertoires SET updated_at = ? WHERE id = ?", (now, repertoire_id))
 
         return added_nodes
+
+    def save_chapters_bundle_atomic(
+        self,
+        *,
+        repertoire_id: int | None,
+        repertoire_name: str | None,
+        side: Literal["white", "black"],
+        chapters_payload: list[dict[str, Any]],
+    ) -> tuple[Repertoire, list[tuple[RepertoireChapter, int, int]]]:
+        """Atomically persist repertoire (if new), all chapters, expanded lines, and node annotations in one transaction."""
+        if not chapters_payload:
+            raise ValueError("저장할 챕터가 비어 있습니다.")
+
+        # Pre-validate all titles and move legality before opening the write transaction
+        prepared_items: list[tuple[str, str, str, list[list[tuple[int, str, str, str, str]]], dict[tuple[str, ...], dict[str, Any]]]] = []
+        for item in chapters_payload:
+            clean_title = str(item.get("title", "")).strip()
+            if not clean_title:
+                raise ValueError("챕터 제목을 입력해 주세요.")
+            clean_subtitle = str(item.get("subtitle", "")).strip()
+            clean_theme = str(item.get("theme", "")).strip()
+            lines_uci: list[list[str]] = item.get("lines_uci") or []
+            if not lines_uci:
+                raise ValueError(f"챕터 '{clean_title}'에 저장할 수순이 없습니다.")
+
+            validated_lines: list[list[tuple[int, str, str, str, str]]] = []
+            for moves_uci in lines_uci:
+                board = chess.Board()
+                v_line: list[tuple[int, str, str, str, str]] = []
+                for idx, raw_uci in enumerate(moves_uci, start=1):
+                    uci = raw_uci.strip().lower()
+                    mv = chess.Move.from_uci(uci)
+                    if mv not in board.legal_moves:
+                        raise ValueError(f"{idx}번째 수({raw_uci})가 현재 보드에서 합법 수가 아닙니다.")
+                    san = board.san(mv)
+                    board.push(mv)
+                    fen = board.fen()
+                    v_line.append((idx, san, mv.uci(), fen, normalize_fen(fen)))
+                validated_lines.append(v_line)
+
+            annotations_by_path: dict[tuple[str, ...], dict[str, Any]] = item.get("annotations_by_path") or {}
+            prepared_items.append((clean_title, clean_subtitle, clean_theme, validated_lines, annotations_by_path))
+
+        now = datetime.now(timezone.utc).isoformat()
+        created_chapter_meta: list[tuple[int, int, int]] = []
+        target_rep_id: int
+
+        with get_connection(self.db_path) as conn:
+            if repertoire_id is not None:
+                rep_row = conn.execute("SELECT id FROM repertoires WHERE id = ?", (repertoire_id,)).fetchone()
+                if rep_row is None:
+                    raise ValueError(f"레퍼토리(id={repertoire_id})를 찾을 수 없습니다.")
+                target_rep_id = int(rep_row["id"])
+            else:
+                clean_rep_name = (repertoire_name or "").strip()
+                if not clean_rep_name:
+                    raise ValueError("레퍼토리 이름을 입력해 주세요.")
+                cur = conn.execute(
+                    "INSERT INTO repertoires (name, side, created_at, updated_at) VALUES (?, ?, ?, ?)",
+                    (clean_rep_name, side, now, now),
+                )
+                target_rep_id = int(cur.lastrowid)
+
+            next_order = int(
+                conn.execute(
+                    "SELECT COALESCE(MAX(sort_order) + 1, 0) AS ord FROM repertoire_chapters WHERE repertoire_id = ?",
+                    (target_rep_id,),
+                ).fetchone()["ord"]
+            )
+
+            for title, subtitle, theme, validated_lines, annotations_by_path in prepared_items:
+                ch_cur = conn.execute(
+                    """
+                    INSERT INTO repertoire_chapters (
+                        repertoire_id, title, subtitle, theme, sort_order, created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (target_rep_id, title, subtitle, theme, next_order, now, now),
+                )
+                ch_id = int(ch_cur.lastrowid)
+                next_order += 1
+
+                path_to_node_id: dict[tuple[str, ...], int] = {}
+                for v_line in validated_lines:
+                    parent_id: int | None = None
+                    prefix: list[str] = []
+                    for ply, san, uci, fen, norm_fen in v_line:
+                        prefix.append(uci)
+                        path_key = tuple(prefix)
+                        if path_key in path_to_node_id:
+                            parent_id = path_to_node_id[path_key]
+                            continue
+
+                        if parent_id is None:
+                            existing = conn.execute(
+                                "SELECT id FROM repertoire_nodes WHERE chapter_id = ? AND parent_id IS NULL AND move_uci = ?",
+                                (ch_id, uci),
+                            ).fetchone()
+                        else:
+                            existing = conn.execute(
+                                "SELECT id FROM repertoire_nodes WHERE chapter_id = ? AND parent_id = ? AND move_uci = ?",
+                                (ch_id, parent_id, uci),
+                            ).fetchone()
+
+                        if existing is not None:
+                            node_id = int(existing["id"])
+                        else:
+                            if parent_id is None:
+                                next_prio = conn.execute(
+                                    "SELECT COALESCE(MAX(priority) + 1, 0) AS p FROM repertoire_nodes WHERE chapter_id = ? AND parent_id IS NULL",
+                                    (ch_id,),
+                                ).fetchone()["p"]
+                            else:
+                                next_prio = conn.execute(
+                                    "SELECT COALESCE(MAX(priority) + 1, 0) AS p FROM repertoire_nodes WHERE chapter_id = ? AND parent_id = ?",
+                                    (ch_id, parent_id),
+                                ).fetchone()["p"]
+                            node_cur = conn.execute(
+                                """
+                                INSERT INTO repertoire_nodes (
+                                    repertoire_id, chapter_id, parent_id, ply, move_san, move_uci, fen, normalized_fen,
+                                    priority, comment_title, comment_body, arrows_json, highlights_json
+                                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '', '', '[]', '[]')
+                                """,
+                                (target_rep_id, ch_id, parent_id, ply, san, uci, fen, norm_fen, int(next_prio)),
+                            )
+                            node_id = int(node_cur.lastrowid)
+
+                        path_to_node_id[path_key] = node_id
+                        parent_id = node_id
+
+                annotated_ids: set[int] = set()
+                for path_key, ann in annotations_by_path.items():
+                    node_id = path_to_node_id.get(path_key)
+                    if node_id is None:
+                        continue
+                    conn.execute(
+                        """
+                        UPDATE repertoire_nodes
+                        SET comment_title = ?, comment_body = ?, arrows_json = ?, highlights_json = ?
+                        WHERE id = ?
+                        """,
+                        (
+                            ann["comment_title"],
+                            ann["comment_body"],
+                            json.dumps(ann["arrows"]),
+                            json.dumps(ann["highlights"]),
+                            node_id,
+                        ),
+                    )
+                    annotated_ids.add(node_id)
+
+                created_chapter_meta.append((ch_id, len(validated_lines), len(annotated_ids)))
+
+            conn.execute("UPDATE repertoires SET updated_at = ? WHERE id = ?", (now, target_rep_id))
+
+        refreshed_rep = self.get_repertoire(target_rep_id)
+        if refreshed_rep is None:
+            raise ValueError(f"레퍼토리(id={target_rep_id})를 찾을 수 없습니다.")
+        chapter_results: list[tuple[RepertoireChapter, int, int]] = []
+        for ch_id, lines_saved, nodes_annotated in created_chapter_meta:
+            ch = self.get_chapter(ch_id)
+            if ch is not None:
+                chapter_results.append((ch, lines_saved, nodes_annotated))
+        return refreshed_rep, chapter_results

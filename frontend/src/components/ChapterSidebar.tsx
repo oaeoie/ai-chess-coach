@@ -79,7 +79,7 @@ export function ChapterSidebar({
     try {
       await apiClient.deleteChapter(ch.id);
       const remaining = chapters.filter((c) => c.id !== ch.id);
-      onChaptersChanged(remaining[0]?.id ?? null);
+      onChaptersChanged(ch.id === activeChapterId ? (remaining[0]?.id ?? null) : activeChapterId);
     } catch (err) {
       setError((err as Error).message);
     } finally {

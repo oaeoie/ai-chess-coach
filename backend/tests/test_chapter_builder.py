@@ -154,3 +154,30 @@ def test_expand_chapter_lines_degrades_cleanly_without_engines():
     )
     assert len(offbook) == 1
     assert offbook[0].moves_uci == ["a2a3", "h7h6"]
+
+
+def test_final_ply_opponent_sideline_still_gets_user_response():
+    # White repertoire with target_plies=8: ply 8 is Black's turn.
+    # A Black sideline at ply 8 must still receive White's reply at ply 9.
+    seed_uci = ["e2e4", "e7e5", "g1f3", "b8c6", "f1c4", "f8c5", "c2c3"]  # 7 plies
+    board = chess.Board()
+    for u in seed_uci:
+        board.push_uci(u)
+    after_c3 = " ".join(board.fen().split(" ")[:4])
+
+    sf = _FakeStockfish({})
+    maia = _FakeMaia({after_c3: [("g8f6", 0.6), ("d7d6", 0.28)]})
+
+    lines = expand_chapter_lines(
+        seed_moves_uci=seed_uci,
+        side="white",
+        stockfish=sf,
+        maia=maia,
+        target_plies=8,
+        max_sidelines=1,
+    )
+    sidelines = [l for l in lines if not l.is_mainline]
+    assert len(sidelines) == 1
+    assert sidelines[0].branch_ply == 8
+    # Must have at least ply 9 (White's response to 4...d6)
+    assert len(sidelines[0].moves_uci) >= 9

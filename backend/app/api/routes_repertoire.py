@@ -70,15 +70,18 @@ def api_update_chapter(
     payload: UpdateChapterRequest,
     request: Request,
 ) -> RepertoireChapter:
+    repo = request.app.state.repertoire_repo
+    if repo.get_chapter(chapter_id) is None:
+        raise HTTPException(status_code=404, detail=f"챕터(id={chapter_id})를 찾을 수 없습니다.")
     try:
-        return request.app.state.repertoire_repo.update_chapter(
+        return repo.update_chapter(
             chapter_id=chapter_id,
             title=payload.title,
             subtitle=payload.subtitle,
             theme=payload.theme,
         )
     except ValueError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @router.post("/chapters/{chapter_id}/reorder", response_model=list[RepertoireChapter])

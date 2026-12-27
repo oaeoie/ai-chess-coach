@@ -241,3 +241,54 @@ def test_architect_generate_chapters_saves_verified_annotated_chapters_and_api_l
         drill_data = drill_res.json()
         assert drill_data["chapter_id"] == ch2_id
         assert drill_data["chapter_title"] == "Ch.2 투 나이츠 (3...Nf6)"
+
+        # 5. Regression: whitespace-only chapter title fails cleanly with 400 and creates NO orphan repertoire
+        reps_before = len(client.get("/api/repertoires").json())
+        bad_gen = client.post(
+            "/api/architect/generate-chapters",
+            json={
+                "repertoire_name": "고아 레퍼토리 방지 테스트",
+                "side": "white",
+                "chapters": [
+                    {"title": "정상 챕터", "seed_moves_san": ["e4", "e5"], "target_plies": 6},
+                    {"title": "   ", "seed_moves_san": ["e4", "c5"], "target_plies": 6},
+                ],
+            },
+        )
+        assert bad_gen.status_code == 400
+        assert len(client.get("/api/repertoires").json()) == reps_before
+
+
+def test_architect_chat_clamps_short_target_plies_and_long_titles(tmp_db_path):
+    init_db(tmp_db_path)
+    repo = RepertoireRepository(tmp_db_path)
+
+    class _EdgeLLM:
+        def generate_structured(self, system_prompt: str, user_prompt: str, schema: type[T]) -> T:
+            return schema.model_validate(
+                {
+                    "reply_markdown_ko": "경계값 테스트",
+                    "suggested_choices": [],
+                    "blueprint": {
+                        "repertoire_name": "X" * 200,
+                        "side": "white",
+                        "chapters": [
+                            {
+                                "title": "T" * 200,
+                                "subtitle": "",
+                                "theme": "edge",
+                                "seed_moves_san": ["e4", "e5"],
+                                "target_plies": 1,
+                                "expected_frequency_note": "",
+                            }
+                        ],
+                    },
+                }
+            )
+
+    service = ArchitectService(repo=repo, stockfish=_FakeStockfish(), maia=_FakeMaia(), provider=_EdgeLLM())
+    resp = service.chat(message="경계값", side="white")
+    assert resp.blueprint is not None
+    assert len(resp.blueprint.repertoire_name) <= 120
+    assert len(resp.blueprint.chapters[0].title) <= 140
+    assert 4 <= resp.blueprint.chapters[0].target_plies <= 16

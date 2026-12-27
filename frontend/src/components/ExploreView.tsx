@@ -117,6 +117,7 @@ export function ExploreView({
   const [orientation, setOrientation] = useState<Side>("white");
 
   const [chapters, setChapters] = useState<RepertoireChapter[]>([]);
+  const [chaptersLoadedForRepId, setChaptersLoadedForRepId] = useState<number | null | undefined>(undefined);
   const [activeChapterId, setActiveChapterId] = useState<number | null>(null);
   const [treeNodes, setTreeNodes] = useState<RepertoireNode[]>([]);
   const [rightTab, setRightTab] = useState<"architect" | "coach">("architect");
@@ -148,7 +149,9 @@ export function ExploreView({
   const saveDialogRef = useRef<HTMLDialogElement | null>(null);
 
   const pendingChapterSelectRef = useRef<number | null>(null);
-  const skipNextChapterBoardLoadRef = useRef<boolean>(false);
+  const skipNextChapterBoardLoadRef = useRef<boolean>(Boolean(initialPosition));
+  const chaptersReqIdRef = useRef<number>(0);
+  const treeReqIdRef = useRef<number>(0);
 
   const activeRep = useMemo(
     () => repertoires.find((r) => r.id === activeRepertoireId) ?? null,
@@ -205,16 +208,32 @@ export function ExploreView({
     }
   }, []);
 
+  const resetBoardToStart = useCallback(() => {
+    setStartFen(INITIAL_FEN);
+    setIsStandardStart(true);
+    setMovesUci([]);
+    setPlyIndex(0);
+    clearPositionAnnotations(false);
+  }, [clearPositionAnnotations]);
+
   const loadChapters = useCallback(
     async (preferredChapterId?: number | null) => {
+      const reqId = ++chaptersReqIdRef.current;
       if (!activeRepertoireId) {
         setChapters([]);
         setActiveChapterId(null);
         setTreeNodes([]);
+        setChaptersLoadedForRepId(null);
+        if (skipNextChapterBoardLoadRef.current) {
+          skipNextChapterBoardLoadRef.current = false;
+        } else {
+          resetBoardToStart();
+        }
         return;
       }
       try {
         const list = await apiClient.listChapters(activeRepertoireId);
+        if (chaptersReqIdRef.current !== reqId) return;
         setChapters(list);
         const pending = preferredChapterId ?? pendingChapterSelectRef.current;
         pendingChapterSelectRef.current = null;
@@ -223,12 +242,15 @@ export function ExploreView({
           if (prev && list.some((c) => c.id === prev)) return prev;
           return list[0]?.id ?? null;
         });
+        setChaptersLoadedForRepId(activeRepertoireId);
       } catch {
+        if (chaptersReqIdRef.current !== reqId) return;
         setChapters([]);
         setActiveChapterId(null);
+        setChaptersLoadedForRepId(activeRepertoireId);
       }
     },
-    [activeRepertoireId],
+    [activeRepertoireId, resetBoardToStart],
   );
 
   useEffect(() => {
@@ -236,30 +258,49 @@ export function ExploreView({
   }, [loadChapters]);
 
   const loadTree = useCallback(
-    async (autoLoadMainline = false) => {
-      if (!activeRepertoireId) {
+    async (autoLoadMainline = false, overrideChapterId?: number | null) => {
+      if (!activeRepertoireId || chaptersLoadedForRepId !== activeRepertoireId) {
+        return;
+      }
+      const targetChapterId = overrideChapterId !== undefined ? overrideChapterId : activeChapterId;
+      const reqId = ++treeReqIdRef.current;
+      if (targetChapterId === null) {
         setTreeNodes([]);
+        if (autoLoadMainline) {
+          if (skipNextChapterBoardLoadRef.current) {
+            skipNextChapterBoardLoadRef.current = false;
+          } else {
+            resetBoardToStart();
+          }
+        }
         return;
       }
       try {
-        const nodes = await apiClient.getRepertoireTree(activeRepertoireId, activeChapterId);
+        const nodes = await apiClient.getRepertoireTree(activeRepertoireId, targetChapterId);
+        if (treeReqIdRef.current !== reqId) return;
         setTreeNodes(nodes);
-        if (autoLoadMainline && !skipNextChapterBoardLoadRef.current && nodes.length > 0) {
-          const { movesUci: mainPath, leaf } = extractMainlinePath(nodes);
-          setStartFen(INITIAL_FEN);
-          setIsStandardStart(true);
-          setMovesUci(mainPath);
-          setPlyIndex(mainPath.length);
-          setCoachArrows(leaf?.arrows ?? []);
-          setCoachHighlights(leaf?.highlights ?? []);
-          setLastSummary(null);
+        if (autoLoadMainline) {
+          if (skipNextChapterBoardLoadRef.current) {
+            skipNextChapterBoardLoadRef.current = false;
+          } else if (nodes.length > 0) {
+            const { movesUci: mainPath, leaf } = extractMainlinePath(nodes);
+            setStartFen(INITIAL_FEN);
+            setIsStandardStart(true);
+            setMovesUci(mainPath);
+            setPlyIndex(mainPath.length);
+            setCoachArrows(leaf?.arrows ?? []);
+            setCoachHighlights(leaf?.highlights ?? []);
+            setLastSummary(null);
+          } else {
+            resetBoardToStart();
+          }
         }
-        skipNextChapterBoardLoadRef.current = false;
       } catch {
+        if (treeReqIdRef.current !== reqId) return;
         setTreeNodes([]);
       }
     },
-    [activeRepertoireId, activeChapterId],
+    [activeRepertoireId, activeChapterId, chaptersLoadedForRepId, resetBoardToStart],
   );
 
   useEffect(() => {
@@ -272,9 +313,11 @@ export function ExploreView({
     [isStandardStart, treeNodes, currentMovesUci],
   );
 
-  // Keyboard ArrowLeft / ArrowRight navigation (ignoring inputs/textareas/selects)
+  // Keyboard ArrowLeft / ArrowRight navigation (ignoring inputs, modifier combos, and open dialogs)
   useEffect(() => {
     function handleKeyDown(e: KeyboardEvent) {
+      if (e.altKey || e.ctrlKey || e.metaKey) return;
+      if (typeof document !== "undefined" && document.querySelector("dialog[open]")) return;
       const target = e.target as HTMLElement | null;
       if (
         target &&
@@ -473,8 +516,10 @@ export function ExploreView({
         chapter_id: activeChapterId,
       });
       closeModal(saveDialogRef);
-      await loadChapters(saved.chapter_id ?? activeChapterId);
-      await loadTree(false);
+      const nextChapterId = saved.chapter_id ?? activeChapterId;
+      skipNextChapterBoardLoadRef.current = true;
+      await loadChapters(nextChapterId);
+      await loadTree(false, nextChapterId);
       onRepertoireChanged();
     } catch (err) {
       setSaveError((err as Error).message);
@@ -709,7 +754,7 @@ export function ExploreView({
             </button>
           </div>
 
-          {rightTab === "architect" ? (
+          <div hidden={rightTab !== "architect"}>
             <ArchitectPanel
               activeRepertoire={activeRep}
               userRating={userRating}
@@ -717,7 +762,8 @@ export function ExploreView({
               maiaElo={maiaElo}
               onChaptersGenerated={handleChaptersGenerated}
             />
-          ) : (
+          </div>
+          <div hidden={rightTab !== "coach"}>
             <CoachPanel
               userRating={userRating}
               skillTier={skillTier}
@@ -731,7 +777,7 @@ export function ExploreView({
               onClearMessages={() => clearPositionAnnotations(true)}
               onOpenSaveDialog={handleOpenSaveDialog}
             />
-          )}
+          </div>
         </div>
       </div>
 

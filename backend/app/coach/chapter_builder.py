@@ -285,8 +285,8 @@ def expand_chapter_lines(
         line_uci.append(alt_mv.uci())
         side_board.push(alt_mv)
 
-        # Extend 1-3 plies so the user gets a concrete response (and ideally ends on user's turn)
-        side_target = min(clamped_target, branch_ply + 3)
+        # Extend 1-3 plies so the user always gets at least one concrete response
+        side_target = min(16, max(branch_ply + 1, min(clamped_target, branch_ply + 3)))
         side_eval_cp: int | None = None
         while len(line_uci) < side_target and not side_board.is_game_over():
             if _is_user_turn(side_board, side):
