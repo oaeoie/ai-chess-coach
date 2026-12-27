@@ -121,6 +121,7 @@ export function ExploreView({
   const [activeChapterId, setActiveChapterId] = useState<number | null>(null);
   const [treeNodes, setTreeNodes] = useState<RepertoireNode[]>([]);
   const [rightTab, setRightTab] = useState<"architect" | "coach">("architect");
+  const [architectFocusSignal, setArchitectFocusSignal] = useState<number>(0);
   const [showEngineDetail, setShowEngineDetail] = useState<boolean>(false);
 
   const [analysis, setAnalysis] = useState<PositionAnalysis | null>(null);
@@ -572,7 +573,10 @@ export function ExploreView({
           void loadChapters(preferredId);
           onRepertoireChanged();
         }}
-        onOpenArchitect={() => setRightTab("architect")}
+        onOpenArchitect={() => {
+          setRightTab("architect");
+          setArchitectFocusSignal((n) => n + 1);
+        }}
         onDrillChapter={onDrillChapter}
         onOpenNewStudy={onOpenNewStudy}
       />
@@ -757,6 +761,8 @@ export function ExploreView({
           <div hidden={rightTab !== "architect"}>
             <ArchitectPanel
               activeRepertoire={activeRep}
+              existingChapterCount={chapters.length}
+              focusSignal={architectFocusSignal}
               userRating={userRating}
               skillTier={skillTier}
               maiaElo={maiaElo}

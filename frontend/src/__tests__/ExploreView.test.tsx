@@ -226,4 +226,26 @@ describe("ExploreView", () => {
       "이탈리안 공격형으로 짜줘",
     );
   });
+
+  it("clicking AI로 챕터 추가 설계 switches to Architect tab, pre-fills prompt, and focuses input", async () => {
+    render(
+      <ExploreView
+        repertoires={sampleRepertoires}
+        activeRepertoireId={1}
+        userRating={1200}
+        skillTier="intermediate"
+        maiaElo={1450}
+        onRepertoireChanged={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("tab", { name: /포지션 코치/i }));
+    fireEvent.click(screen.getByRole("button", { name: /AI로 챕터 추가 설계/i }));
+
+    await waitFor(() => {
+      const archInput = screen.getByPlaceholderText(/어떤 오프닝/i) as HTMLInputElement;
+      expect(archInput.value).toContain("이탈리안 백");
+      expect(document.activeElement).toBe(archInput);
+    });
+  });
 });

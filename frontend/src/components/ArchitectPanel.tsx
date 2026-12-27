@@ -22,13 +22,15 @@ interface EditableBlueprintChapter extends BlueprintChapter {
 
 export interface ArchitectPanelProps {
   activeRepertoire: Repertoire | null;
+  existingChapterCount?: number;
+  focusSignal?: number;
   userRating: number;
   skillTier: SkillTier;
   maiaElo: number;
   onChaptersGenerated: (result: GenerateChaptersResponse) => void;
 }
 
-const STARTER_PROMPTS = [
+const DEFAULT_STARTER_PROMPTS = [
   "백으로 이탈리안 레퍼토리 짜고 싶어",
   "흑으로 카로칸 디펜스 설계해줘",
   "1200대 실전용 백 오프닝 추천·비교해줘",
@@ -43,6 +45,8 @@ function formatSeedPgn(movesSan: string[]): string {
 
 export function ArchitectPanel({
   activeRepertoire,
+  existingChapterCount = 0,
+  focusSignal = 0,
   userRating,
   skillTier,
   maiaElo,
@@ -62,7 +66,10 @@ export function ArchitectPanel({
   const [generating, setGenerating] = useState(false);
   const [genError, setGenError] = useState<string | null>(null);
   const [genSuccess, setGenSuccess] = useState<string | null>(null);
+  const [highlighted, setHighlighted] = useState(false);
   const chatEpochRef = useRef(0);
+  const sectionRef = useRef<HTMLElement | null>(null);
+  const inputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     if (activeRepertoire) {
@@ -71,6 +78,48 @@ export function ArchitectPanel({
       setTargetMode("new");
     }
   }, [activeRepertoire?.id, activeRepertoire?.side]);
+
+  // Respond visibly whenever user clicks "AI로 챕터 추가 설계" from the left sidebar
+  useEffect(() => {
+    if (!focusSignal) return;
+    if (activeRepertoire) {
+      setSide(activeRepertoire.side);
+      setTargetMode("append");
+      setInput((prev) => {
+        if (prev.trim()) return prev;
+        return existingChapterCount > 0
+          ? `'${activeRepertoire.name}' 연구에 빠진 상대 대응 챕터를 추가로 설계해줘`
+          : `'${activeRepertoire.name}' 오프닝의 핵심 챕터를 설계해줘`;
+      });
+    }
+    setHighlighted(true);
+    const el = sectionRef.current;
+    if (el && typeof el.scrollIntoView === "function") {
+      el.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    }
+    const focusTimer = window.setTimeout(() => {
+      inputRef.current?.focus();
+      inputRef.current?.select();
+    }, 50);
+    const glowTimer = window.setTimeout(() => setHighlighted(false), 1400);
+    return () => {
+      window.clearTimeout(focusTimer);
+      window.clearTimeout(glowTimer);
+    };
+  }, [focusSignal, activeRepertoire?.id, activeRepertoire?.name, activeRepertoire?.side, existingChapterCount]);
+
+  const starterPrompts = activeRepertoire
+    ? existingChapterCount > 0
+      ? [
+          `'${activeRepertoire.name}'에 빠진 상대 대응 챕터 추가해줘`,
+          `'${activeRepertoire.name}' 자주 나오는 함정·전술 챕터 만들어줘`,
+          "새 오프닝으로 다른 연구도 추천해줘",
+        ]
+      : [
+          `'${activeRepertoire.name}' 핵심 챕터 구성해줘`,
+          ...DEFAULT_STARTER_PROMPTS.slice(0, 3),
+        ]
+    : DEFAULT_STARTER_PROMPTS;
 
   const canAppend = Boolean(
     activeRepertoire && blueprint && activeRepertoire.side === blueprint.side,
@@ -164,10 +213,14 @@ export function ArchitectPanel({
   }
 
   return (
-    <section className="architect-panel">
+    <section ref={sectionRef} className={`architect-panel ${highlighted ? "architect-highlight" : ""}`}>
       <div className="architect-top">
-        <div className="muted">
-          원하는 오프닝·스타일을 말하면 AI 코치가 선택지를 비교하고 <strong>챕터 설계안</strong>을 제안합니다.
+        <div className="architect-steps-hint">
+          <span>① 오프닝·스타일 대화</span>
+          <span>→</span>
+          <span>② 챕터 설계안 선택</span>
+          <span>→</span>
+          <span>③ 자동 생성</span>
         </div>
         <div className="btn-row" style={{ marginTop: 6 }}>
           <span className="muted">설계 진영:</span>
@@ -212,10 +265,10 @@ export function ArchitectPanel({
           <div className="architect-welcome">
             <div style={{ display: "flex", alignItems: "center", gap: 6, fontWeight: 600, marginBottom: 8 }}>
               <Sparkles size={15} color="var(--accent)" />
-              AI 레퍼토리 아키텍트와 시작해 보세요
+              아래 예시를 클릭하거나 직접 입력해 보세요
             </div>
             <div className="starter-chips">
-              {STARTER_PROMPTS.map((prompt) => (
+              {starterPrompts.map((prompt) => (
                 <button
                   key={prompt}
                   type="button"
@@ -374,6 +427,7 @@ export function ArchitectPanel({
 
       <form className="chat-form" onSubmit={handleSubmit} style={{ marginTop: 10 }}>
         <input
+          ref={inputRef}
           type="text"
           value={input}
           onChange={(e) => setInput(e.target.value)}

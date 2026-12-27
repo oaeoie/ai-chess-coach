@@ -876,6 +876,25 @@ dialog[open] {
 .architect-panel {
   display: flex;
   flex-direction: column;
+  border-radius: 8px;
+  transition: box-shadow 0.25s ease;
+}
+
+.architect-panel.architect-highlight {
+  box-shadow: 0 0 0 2px var(--accent), 0 0 20px rgba(74, 168, 118, 0.35);
+}
+
+.architect-steps-hint {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  font-size: 0.77rem;
+  color: #b8f7d3;
+  background: rgba(74, 168, 118, 0.12);
+  border: 1px solid rgba(74, 168, 118, 0.3);
+  border-radius: 7px;
+  padding: 5px 8px;
 }
 
 .architect-messages {
