@@ -5,6 +5,7 @@ import io
 import json
 from pathlib import Path
 import re
+import sqlite3
 from typing import Any, Literal
 
 import chess
@@ -26,11 +27,26 @@ class Repertoire(BaseModel):
     created_at: str
     updated_at: str
     node_count: int = 0
+    chapter_count: int = 0
+
+
+class RepertoireChapter(BaseModel):
+    id: int
+    repertoire_id: int
+    title: str
+    subtitle: str = ""
+    theme: str = ""
+    sort_order: int = 0
+    node_count: int = 0
+    due_count: int = 0
+    created_at: str
+    updated_at: str
 
 
 class RepertoireNode(BaseModel):
     id: int
     repertoire_id: int
+    chapter_id: int
     parent_id: int | None
     ply: int
     move_san: str
@@ -61,6 +77,7 @@ def _row_to_node(row: Any) -> RepertoireNode:
     return RepertoireNode(
         id=int(row["id"]),
         repertoire_id=int(row["repertoire_id"]),
+        chapter_id=int(row["chapter_id"]),
         parent_id=int(row["parent_id"]) if row["parent_id"] is not None else None,
         ply=int(row["ply"]),
         move_san=str(row["move_san"]),
@@ -80,9 +97,62 @@ def _row_to_node(row: Any) -> RepertoireNode:
     )
 
 
+def _row_to_chapter(row: Any) -> RepertoireChapter:
+    return RepertoireChapter(
+        id=int(row["id"]),
+        repertoire_id=int(row["repertoire_id"]),
+        title=str(row["title"]),
+        subtitle=str(row["subtitle"] or ""),
+        theme=str(row["theme"] or ""),
+        sort_order=int(row["sort_order"]),
+        node_count=int(row["node_count"]) if "node_count" in row.keys() else 0,
+        due_count=int(row["due_count"]) if "due_count" in row.keys() else 0,
+        created_at=str(row["created_at"]),
+        updated_at=str(row["updated_at"]),
+    )
+
+
 class RepertoireRepository:
     def __init__(self, db_path: Path) -> None:
         self.db_path = db_path
+
+    def _resolve_chapter_id(
+        self,
+        conn: sqlite3.Connection,
+        repertoire_id: int,
+        chapter_id: int | None,
+        *,
+        create_if_missing: bool,
+    ) -> int | None:
+        if chapter_id is not None:
+            ch = conn.execute(
+                "SELECT id FROM repertoire_chapters WHERE id = ? AND repertoire_id = ?",
+                (chapter_id, repertoire_id),
+            ).fetchone()
+            if ch is None:
+                raise ValueError(f"챕터(id={chapter_id})를 레퍼토리(id={repertoire_id})에서 찾을 수 없습니다.")
+            return int(ch["id"])
+
+        first = conn.execute(
+            "SELECT id FROM repertoire_chapters WHERE repertoire_id = ? ORDER BY sort_order ASC, id ASC LIMIT 1",
+            (repertoire_id,),
+        ).fetchone()
+        if first is not None:
+            return int(first["id"])
+
+        if not create_if_missing:
+            return None
+
+        now = datetime.now(timezone.utc).isoformat()
+        cur = conn.execute(
+            """
+            INSERT INTO repertoire_chapters (
+                repertoire_id, title, subtitle, theme, sort_order, created_at, updated_at
+            ) VALUES (?, '기본 챕터', '', '', 0, ?, ?)
+            """,
+            (repertoire_id, now, now),
+        )
+        return int(cur.lastrowid)
 
     def create_repertoire(self, name: str, side: Literal["white", "black"]) -> Repertoire:
         clean_name = name.strip()
@@ -97,17 +167,26 @@ class RepertoireRepository:
                 (clean_name, side, now, now),
             )
             rep_id = int(cur.lastrowid)
-        return Repertoire(id=rep_id, name=clean_name, side=side, created_at=now, updated_at=now, node_count=0)
+        return Repertoire(
+            id=rep_id,
+            name=clean_name,
+            side=side,
+            created_at=now,
+            updated_at=now,
+            node_count=0,
+            chapter_count=0,
+        )
 
     def get_repertoire(self, repertoire_id: int) -> Repertoire | None:
         with get_connection(self.db_path) as conn:
             row = conn.execute(
                 """
-                SELECT r.*, COUNT(n.id) AS node_count
+                SELECT
+                    r.*,
+                    (SELECT COUNT(*) FROM repertoire_nodes n WHERE n.repertoire_id = r.id) AS node_count,
+                    (SELECT COUNT(*) FROM repertoire_chapters c WHERE c.repertoire_id = r.id) AS chapter_count
                 FROM repertoires r
-                LEFT JOIN repertoire_nodes n ON n.repertoire_id = r.id
                 WHERE r.id = ?
-                GROUP BY r.id
                 """,
                 (repertoire_id,),
             ).fetchone()
@@ -120,16 +199,18 @@ class RepertoireRepository:
             created_at=str(row["created_at"]),
             updated_at=str(row["updated_at"]),
             node_count=int(row["node_count"]),
+            chapter_count=int(row["chapter_count"]),
         )
 
     def list_repertoires(self) -> list[Repertoire]:
         with get_connection(self.db_path) as conn:
             rows = conn.execute(
                 """
-                SELECT r.*, COUNT(n.id) AS node_count
+                SELECT
+                    r.*,
+                    (SELECT COUNT(*) FROM repertoire_nodes n WHERE n.repertoire_id = r.id) AS node_count,
+                    (SELECT COUNT(*) FROM repertoire_chapters c WHERE c.repertoire_id = r.id) AS chapter_count
                 FROM repertoires r
-                LEFT JOIN repertoire_nodes n ON n.repertoire_id = r.id
-                GROUP BY r.id
                 ORDER BY r.id ASC
                 """
             ).fetchall()
@@ -141,6 +222,7 @@ class RepertoireRepository:
                 created_at=str(row["created_at"]),
                 updated_at=str(row["updated_at"]),
                 node_count=int(row["node_count"]),
+                chapter_count=int(row["chapter_count"]),
             )
             for row in rows
         ]
@@ -150,15 +232,183 @@ class RepertoireRepository:
             cur = conn.execute("DELETE FROM repertoires WHERE id = ?", (repertoire_id,))
             return cur.rowcount > 0
 
-    def get_tree(self, repertoire_id: int) -> list[RepertoireNode]:
+    def list_chapters(self, repertoire_id: int, now: datetime | None = None) -> list[RepertoireChapter]:
+        now_iso = (now or datetime.now(timezone.utc)).isoformat()
         with get_connection(self.db_path) as conn:
+            rep = conn.execute("SELECT side FROM repertoires WHERE id = ?", (repertoire_id,)).fetchone()
+            if rep is None:
+                return []
+            target_mod = 1 if rep["side"] == "white" else 0
+            rows = conn.execute(
+                """
+                SELECT
+                    c.*,
+                    (SELECT COUNT(*) FROM repertoire_nodes n WHERE n.chapter_id = c.id) AS node_count,
+                    (
+                        SELECT COUNT(*)
+                        FROM repertoire_nodes n
+                        WHERE n.chapter_id = c.id
+                          AND (n.ply % 2) = ?
+                          AND (n.next_due_at IS NULL OR n.next_due_at <= ?)
+                    ) AS due_count
+                FROM repertoire_chapters c
+                WHERE c.repertoire_id = ?
+                ORDER BY c.sort_order ASC, c.id ASC
+                """,
+                (target_mod, now_iso, repertoire_id),
+            ).fetchall()
+        return [_row_to_chapter(row) for row in rows]
+
+    def get_chapter(self, chapter_id: int, now: datetime | None = None) -> RepertoireChapter | None:
+        now_iso = (now or datetime.now(timezone.utc)).isoformat()
+        with get_connection(self.db_path) as conn:
+            row = conn.execute(
+                """
+                SELECT
+                    c.*,
+                    r.side AS rep_side,
+                    (SELECT COUNT(*) FROM repertoire_nodes n WHERE n.chapter_id = c.id) AS node_count,
+                    (
+                        SELECT COUNT(*)
+                        FROM repertoire_nodes n
+                        WHERE n.chapter_id = c.id
+                          AND (n.ply % 2) = (CASE WHEN r.side = 'white' THEN 1 ELSE 0 END)
+                          AND (n.next_due_at IS NULL OR n.next_due_at <= ?)
+                    ) AS due_count
+                FROM repertoire_chapters c
+                JOIN repertoires r ON r.id = c.repertoire_id
+                WHERE c.id = ?
+                """,
+                (now_iso, chapter_id),
+            ).fetchone()
+        if row is None:
+            return None
+        return _row_to_chapter(row)
+
+    def create_chapter(
+        self,
+        repertoire_id: int,
+        title: str,
+        subtitle: str = "",
+        theme: str = "",
+    ) -> RepertoireChapter:
+        clean_title = title.strip()
+        if not clean_title:
+            raise ValueError("챕터 제목을 입력해 주세요.")
+        now = datetime.now(timezone.utc).isoformat()
+        with get_connection(self.db_path) as conn:
+            rep = conn.execute("SELECT id FROM repertoires WHERE id = ?", (repertoire_id,)).fetchone()
+            if rep is None:
+                raise ValueError(f"레퍼토리(id={repertoire_id})를 찾을 수 없습니다.")
+            next_order = conn.execute(
+                "SELECT COALESCE(MAX(sort_order) + 1, 0) AS ord FROM repertoire_chapters WHERE repertoire_id = ?",
+                (repertoire_id,),
+            ).fetchone()["ord"]
+            cur = conn.execute(
+                """
+                INSERT INTO repertoire_chapters (
+                    repertoire_id, title, subtitle, theme, sort_order, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (repertoire_id, clean_title, subtitle.strip(), theme.strip(), int(next_order), now, now),
+            )
+            ch_id = int(cur.lastrowid)
+            conn.execute("UPDATE repertoires SET updated_at = ? WHERE id = ?", (now, repertoire_id))
+        return RepertoireChapter(
+            id=ch_id,
+            repertoire_id=repertoire_id,
+            title=clean_title,
+            subtitle=subtitle.strip(),
+            theme=theme.strip(),
+            sort_order=int(next_order),
+            node_count=0,
+            due_count=0,
+            created_at=now,
+            updated_at=now,
+        )
+
+    def update_chapter(
+        self,
+        chapter_id: int,
+        title: str | None = None,
+        subtitle: str | None = None,
+        theme: str | None = None,
+    ) -> RepertoireChapter:
+        now = datetime.now(timezone.utc).isoformat()
+        with get_connection(self.db_path) as conn:
+            row = conn.execute("SELECT * FROM repertoire_chapters WHERE id = ?", (chapter_id,)).fetchone()
+            if row is None:
+                raise ValueError(f"챕터(id={chapter_id})를 찾을 수 없습니다.")
+            next_title = row["title"]
+            if title is not None:
+                clean = title.strip()
+                if not clean:
+                    raise ValueError("챕터 제목은 비워 둘 수 없습니다.")
+                next_title = clean
+            next_subtitle = subtitle.strip() if subtitle is not None else row["subtitle"]
+            next_theme = theme.strip() if theme is not None else row["theme"]
+            conn.execute(
+                """
+                UPDATE repertoire_chapters
+                SET title = ?, subtitle = ?, theme = ?, updated_at = ?
+                WHERE id = ?
+                """,
+                (next_title, next_subtitle, next_theme, now, chapter_id),
+            )
+            conn.execute("UPDATE repertoires SET updated_at = ? WHERE id = ?", (now, int(row["repertoire_id"])))
+        updated = self.get_chapter(chapter_id)
+        assert updated is not None
+        return updated
+
+    def reorder_chapter(self, chapter_id: int, new_order: int) -> list[RepertoireChapter]:
+        with get_connection(self.db_path) as conn:
+            target = conn.execute("SELECT * FROM repertoire_chapters WHERE id = ?", (chapter_id,)).fetchone()
+            if target is None:
+                raise ValueError(f"챕터(id={chapter_id})를 찾을 수 없습니다.")
+            rep_id = int(target["repertoire_id"])
+            siblings = conn.execute(
+                "SELECT id FROM repertoire_chapters WHERE repertoire_id = ? ORDER BY sort_order ASC, id ASC",
+                (rep_id,),
+            ).fetchall()
+            ids = [int(s["id"]) for s in siblings]
+            ids.remove(chapter_id)
+            clamped = max(0, min(len(ids), int(new_order)))
+            ids.insert(clamped, chapter_id)
+            for idx, cid in enumerate(ids):
+                conn.execute("UPDATE repertoire_chapters SET sort_order = ? WHERE id = ?", (idx, cid))
+        return self.list_chapters(rep_id)
+
+    def delete_chapter(self, chapter_id: int) -> bool:
+        now = datetime.now(timezone.utc).isoformat()
+        with get_connection(self.db_path) as conn:
+            target = conn.execute("SELECT repertoire_id FROM repertoire_chapters WHERE id = ?", (chapter_id,)).fetchone()
+            if target is None:
+                return False
+            rep_id = int(target["repertoire_id"])
+            cur = conn.execute("DELETE FROM repertoire_chapters WHERE id = ?", (chapter_id,))
+            if cur.rowcount == 0:
+                return False
+            remaining = conn.execute(
+                "SELECT id FROM repertoire_chapters WHERE repertoire_id = ? ORDER BY sort_order ASC, id ASC",
+                (rep_id,),
+            ).fetchall()
+            for idx, row in enumerate(remaining):
+                conn.execute("UPDATE repertoire_chapters SET sort_order = ? WHERE id = ?", (idx, int(row["id"])))
+            conn.execute("UPDATE repertoires SET updated_at = ? WHERE id = ?", (now, rep_id))
+            return True
+
+    def get_tree(self, repertoire_id: int, chapter_id: int | None = None) -> list[RepertoireNode]:
+        with get_connection(self.db_path) as conn:
+            resolved_ch = self._resolve_chapter_id(conn, repertoire_id, chapter_id, create_if_missing=False)
+            if resolved_ch is None:
+                return []
             rows = conn.execute(
                 """
                 SELECT * FROM repertoire_nodes
-                WHERE repertoire_id = ?
+                WHERE repertoire_id = ? AND chapter_id = ?
                 ORDER BY ply ASC, priority ASC, id ASC
                 """,
-                (repertoire_id,),
+                (repertoire_id, resolved_ch),
             ).fetchall()
 
         nodes_by_id: dict[int, RepertoireNode] = {}
@@ -196,6 +446,7 @@ class RepertoireRepository:
         arrows: list[dict[str, Any]] | None = None,
         highlights: list[str] | None = None,
         start_fen: str | None = None,
+        chapter_id: int | None = None,
     ) -> RepertoireNode:
         if start_fen is not None and normalize_fen(start_fen) != _STANDARD_NORM_FEN:
             raise ValueError("레퍼토리는 1수(표준 초기 포지션)부터 시작하는 오프닝 라인만 저장할 수 있습니다.")
@@ -222,6 +473,8 @@ class RepertoireRepository:
             rep = conn.execute("SELECT id FROM repertoires WHERE id = ?", (repertoire_id,)).fetchone()
             if rep is None:
                 raise ValueError(f"레퍼토리(id={repertoire_id})를 찾을 수 없습니다.")
+            resolved_ch = self._resolve_chapter_id(conn, repertoire_id, chapter_id, create_if_missing=True)
+            assert resolved_ch is not None
 
             parent_id: int | None = None
             last_row: Any = None
@@ -229,13 +482,13 @@ class RepertoireRepository:
                 is_leaf = idx == len(validated) - 1
                 if parent_id is None:
                     existing = conn.execute(
-                        "SELECT * FROM repertoire_nodes WHERE repertoire_id = ? AND parent_id IS NULL AND move_uci = ?",
-                        (repertoire_id, uci),
+                        "SELECT * FROM repertoire_nodes WHERE chapter_id = ? AND parent_id IS NULL AND move_uci = ?",
+                        (resolved_ch, uci),
                     ).fetchone()
                 else:
                     existing = conn.execute(
-                        "SELECT * FROM repertoire_nodes WHERE repertoire_id = ? AND parent_id = ? AND move_uci = ?",
-                        (repertoire_id, parent_id, uci),
+                        "SELECT * FROM repertoire_nodes WHERE chapter_id = ? AND parent_id = ? AND move_uci = ?",
+                        (resolved_ch, parent_id, uci),
                     ).fetchone()
 
                 if existing is not None:
@@ -263,24 +516,25 @@ class RepertoireRepository:
                 else:
                     if parent_id is None:
                         next_prio = conn.execute(
-                            "SELECT COALESCE(MAX(priority) + 1, 0) AS p FROM repertoire_nodes WHERE repertoire_id = ? AND parent_id IS NULL",
-                            (repertoire_id,),
+                            "SELECT COALESCE(MAX(priority) + 1, 0) AS p FROM repertoire_nodes WHERE chapter_id = ? AND parent_id IS NULL",
+                            (resolved_ch,),
                         ).fetchone()["p"]
                     else:
                         next_prio = conn.execute(
-                            "SELECT COALESCE(MAX(priority) + 1, 0) AS p FROM repertoire_nodes WHERE repertoire_id = ? AND parent_id = ?",
-                            (repertoire_id, parent_id),
+                            "SELECT COALESCE(MAX(priority) + 1, 0) AS p FROM repertoire_nodes WHERE chapter_id = ? AND parent_id = ?",
+                            (resolved_ch, parent_id),
                         ).fetchone()["p"]
 
                     cur = conn.execute(
                         """
                         INSERT INTO repertoire_nodes (
-                            repertoire_id, parent_id, ply, move_san, move_uci, fen, normalized_fen,
+                            repertoire_id, chapter_id, parent_id, ply, move_san, move_uci, fen, normalized_fen,
                             priority, comment_title, comment_body, arrows_json, highlights_json
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """,
                         (
                             repertoire_id,
+                            resolved_ch,
                             parent_id,
                             ply,
                             san,
@@ -300,6 +554,7 @@ class RepertoireRepository:
                         "SELECT * FROM repertoire_nodes WHERE id = ?", (node_id,)
                     ).fetchone()
 
+            conn.execute("UPDATE repertoire_chapters SET updated_at = ? WHERE id = ?", (now, resolved_ch))
             conn.execute("UPDATE repertoires SET updated_at = ? WHERE id = ?", (now, repertoire_id))
 
         return _row_to_node(last_row)
@@ -338,17 +593,17 @@ class RepertoireRepository:
             target = conn.execute("SELECT * FROM repertoire_nodes WHERE id = ?", (node_id,)).fetchone()
             if target is None:
                 raise ValueError(f"노드(id={node_id})를 찾을 수 없습니다.")
-            rep_id = int(target["repertoire_id"])
+            ch_id = int(target["chapter_id"])
             parent_id = target["parent_id"]
             if parent_id is None:
                 siblings = conn.execute(
-                    "SELECT * FROM repertoire_nodes WHERE repertoire_id = ? AND parent_id IS NULL ORDER BY priority ASC, id ASC",
-                    (rep_id,),
+                    "SELECT * FROM repertoire_nodes WHERE chapter_id = ? AND parent_id IS NULL ORDER BY priority ASC, id ASC",
+                    (ch_id,),
                 ).fetchall()
             else:
                 siblings = conn.execute(
-                    "SELECT * FROM repertoire_nodes WHERE repertoire_id = ? AND parent_id = ? ORDER BY priority ASC, id ASC",
-                    (rep_id, parent_id),
+                    "SELECT * FROM repertoire_nodes WHERE chapter_id = ? AND parent_id = ? ORDER BY priority ASC, id ASC",
+                    (ch_id, parent_id),
                 ).fetchall()
 
             ids = [int(s["id"]) for s in siblings]
@@ -367,37 +622,43 @@ class RepertoireRepository:
     def delete_node(self, node_id: int) -> bool:
         with get_connection(self.db_path) as conn:
             target = conn.execute(
-                "SELECT repertoire_id, parent_id FROM repertoire_nodes WHERE id = ?",
+                "SELECT chapter_id, parent_id FROM repertoire_nodes WHERE id = ?",
                 (node_id,),
             ).fetchone()
             if target is None:
                 return False
-            rep_id = int(target["repertoire_id"])
+            ch_id = int(target["chapter_id"])
             parent_id = target["parent_id"]
             cur = conn.execute("DELETE FROM repertoire_nodes WHERE id = ?", (node_id,))
             if cur.rowcount == 0:
                 return False
             if parent_id is None:
                 remaining = conn.execute(
-                    "SELECT id FROM repertoire_nodes WHERE repertoire_id = ? AND parent_id IS NULL ORDER BY priority ASC, id ASC",
-                    (rep_id,),
+                    "SELECT id FROM repertoire_nodes WHERE chapter_id = ? AND parent_id IS NULL ORDER BY priority ASC, id ASC",
+                    (ch_id,),
                 ).fetchall()
             else:
                 remaining = conn.execute(
-                    "SELECT id FROM repertoire_nodes WHERE repertoire_id = ? AND parent_id = ? ORDER BY priority ASC, id ASC",
-                    (rep_id, parent_id),
+                    "SELECT id FROM repertoire_nodes WHERE chapter_id = ? AND parent_id = ? ORDER BY priority ASC, id ASC",
+                    (ch_id, parent_id),
                 ).fetchall()
             for idx, row in enumerate(remaining):
                 conn.execute("UPDATE repertoire_nodes SET priority = ? WHERE id = ?", (idx, int(row["id"])))
             return True
 
-    def export_pgn(self, repertoire_id: int) -> str:
+    def export_pgn(self, repertoire_id: int, chapter_id: int | None = None) -> str:
         rep = self.get_repertoire(repertoire_id)
         if rep is None:
             raise ValueError(f"레퍼토리(id={repertoire_id})를 찾을 수 없습니다.")
-        tree = self.get_tree(repertoire_id)
+        chapter_label = ""
+        if chapter_id is not None:
+            ch = self.get_chapter(chapter_id)
+            if ch is None or ch.repertoire_id != repertoire_id:
+                raise ValueError(f"챕터(id={chapter_id})를 레퍼토리(id={repertoire_id})에서 찾을 수 없습니다.")
+            chapter_label = f" / {ch.title}"
+        tree = self.get_tree(repertoire_id, chapter_id=chapter_id)
         game = chess.pgn.Game()
-        game.headers["Event"] = f"AI Chess Coach Repertoire - {rep.name}"
+        game.headers["Event"] = f"AI Chess Coach Repertoire - {rep.name}{chapter_label}"
         game.headers["White"] = "Me" if rep.side == "white" else "Opponent"
         game.headers["Black"] = "Me" if rep.side == "black" else "Opponent"
         game.headers["Result"] = "*"
@@ -415,7 +676,7 @@ class RepertoireRepository:
         exporter = chess.pgn.StringExporter(headers=True, variations=True, comments=True)
         return game.accept(exporter)
 
-    def import_pgn(self, repertoire_id: int, pgn_text: str) -> int:
+    def import_pgn(self, repertoire_id: int, pgn_text: str, chapter_id: int | None = None) -> int:
         text = pgn_text.strip()
         if not text:
             raise ValueError("PGN 내용이 비어 있습니다.")
@@ -444,6 +705,8 @@ class RepertoireRepository:
             rep = conn.execute("SELECT id FROM repertoires WHERE id = ?", (repertoire_id,)).fetchone()
             if rep is None:
                 raise ValueError(f"레퍼토리(id={repertoire_id})를 찾을 수 없습니다.")
+            resolved_ch = self._resolve_chapter_id(conn, repertoire_id, chapter_id, create_if_missing=True)
+            assert resolved_ch is not None
 
             def _walk(pgn_node: chess.pgn.GameNode, board: chess.Board, parent_id: int | None, ply: int) -> None:
                 nonlocal added_nodes, total_visited
@@ -472,13 +735,13 @@ class RepertoireRepository:
 
                     if parent_id is None:
                         existing = conn.execute(
-                            "SELECT * FROM repertoire_nodes WHERE repertoire_id = ? AND parent_id IS NULL AND move_uci = ?",
-                            (repertoire_id, uci),
+                            "SELECT * FROM repertoire_nodes WHERE chapter_id = ? AND parent_id IS NULL AND move_uci = ?",
+                            (resolved_ch, uci),
                         ).fetchone()
                     else:
                         existing = conn.execute(
-                            "SELECT * FROM repertoire_nodes WHERE repertoire_id = ? AND parent_id = ? AND move_uci = ?",
-                            (repertoire_id, parent_id, uci),
+                            "SELECT * FROM repertoire_nodes WHERE chapter_id = ? AND parent_id = ? AND move_uci = ?",
+                            (resolved_ch, parent_id, uci),
                         ).fetchone()
 
                     if existing is not None:
@@ -495,22 +758,34 @@ class RepertoireRepository:
                     else:
                         if parent_id is None:
                             next_prio = conn.execute(
-                                "SELECT COALESCE(MAX(priority) + 1, 0) AS p FROM repertoire_nodes WHERE repertoire_id = ? AND parent_id IS NULL",
-                                (repertoire_id,),
+                                "SELECT COALESCE(MAX(priority) + 1, 0) AS p FROM repertoire_nodes WHERE chapter_id = ? AND parent_id IS NULL",
+                                (resolved_ch,),
                             ).fetchone()["p"]
                         else:
                             next_prio = conn.execute(
-                                "SELECT COALESCE(MAX(priority) + 1, 0) AS p FROM repertoire_nodes WHERE repertoire_id = ? AND parent_id = ?",
-                                (repertoire_id, parent_id),
+                                "SELECT COALESCE(MAX(priority) + 1, 0) AS p FROM repertoire_nodes WHERE chapter_id = ? AND parent_id = ?",
+                                (resolved_ch, parent_id),
                             ).fetchone()["p"]
                         cur = conn.execute(
                             """
                             INSERT INTO repertoire_nodes (
-                                repertoire_id, parent_id, ply, move_san, move_uci, fen, normalized_fen,
+                                repertoire_id, chapter_id, parent_id, ply, move_san, move_uci, fen, normalized_fen,
                                 priority, comment_title, comment_body
-                            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                             """,
-                            (repertoire_id, parent_id, ply, san, uci, fen, norm_fen, int(next_prio), title, body),
+                            (
+                                repertoire_id,
+                                resolved_ch,
+                                parent_id,
+                                ply,
+                                san,
+                                uci,
+                                fen,
+                                norm_fen,
+                                int(next_prio),
+                                title,
+                                body,
+                            ),
                         )
                         node_id = int(cur.lastrowid)
                         added_nodes += 1
@@ -523,6 +798,7 @@ class RepertoireRepository:
             if total_visited == 0:
                 raise ValueError("가져올 수 있는 유효한 PGN 수순을 찾지 못했습니다.")
 
+            conn.execute("UPDATE repertoire_chapters SET updated_at = ? WHERE id = ?", (now, resolved_ch))
             conn.execute("UPDATE repertoires SET updated_at = ? WHERE id = ?", (now, repertoire_id))
 
         return added_nodes

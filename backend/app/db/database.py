@@ -62,9 +62,24 @@ CREATE TABLE IF NOT EXISTS repertoires (
     updated_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS repertoire_chapters (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    repertoire_id INTEGER NOT NULL REFERENCES repertoires(id) ON DELETE CASCADE,
+    title TEXT NOT NULL,
+    subtitle TEXT NOT NULL DEFAULT '',
+    theme TEXT NOT NULL DEFAULT '',
+    sort_order INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_repertoire_chapters_rep
+    ON repertoire_chapters(repertoire_id, sort_order, id);
+
 CREATE TABLE IF NOT EXISTS repertoire_nodes (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     repertoire_id INTEGER NOT NULL REFERENCES repertoires(id) ON DELETE CASCADE,
+    chapter_id INTEGER NOT NULL REFERENCES repertoire_chapters(id) ON DELETE CASCADE,
     parent_id INTEGER REFERENCES repertoire_nodes(id) ON DELETE CASCADE,
     ply INTEGER NOT NULL,
     move_san TEXT NOT NULL,
@@ -81,12 +96,15 @@ CREATE TABLE IF NOT EXISTS repertoire_nodes (
     sm2_reps INTEGER NOT NULL DEFAULT 0,
     sm2_lapses INTEGER NOT NULL DEFAULT 0,
     next_due_at TEXT,
-    UNIQUE(repertoire_id, parent_id, move_uci)
+    UNIQUE(chapter_id, parent_id, move_uci)
 );
 
-CREATE UNIQUE INDEX IF NOT EXISTS uq_repertoire_root_move
-    ON repertoire_nodes(repertoire_id, move_uci)
+CREATE UNIQUE INDEX IF NOT EXISTS uq_chapter_root_move
+    ON repertoire_nodes(chapter_id, move_uci)
     WHERE parent_id IS NULL;
+
+CREATE INDEX IF NOT EXISTS idx_repertoire_nodes_chapter_norm_fen
+    ON repertoire_nodes(chapter_id, normalized_fen);
 
 CREATE INDEX IF NOT EXISTS idx_repertoire_nodes_norm_fen
     ON repertoire_nodes(repertoire_id, normalized_fen);
@@ -104,7 +122,170 @@ CREATE TABLE IF NOT EXISTS app_settings (
 """
 
 
+def _needs_v2_chapter_migration(conn: sqlite3.Connection) -> bool:
+    table = conn.execute(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name='repertoire_nodes'"
+    ).fetchone()
+    if table is None:
+        return False
+    cols = {row["name"] for row in conn.execute("PRAGMA table_info(repertoire_nodes)").fetchall()}
+    return "chapter_id" not in cols
+
+
+def _migrate_v1_to_v2_chapters(db_path: Path) -> None:
+    conn = sqlite3.connect(str(db_path), timeout=15.0, isolation_level=None)
+    conn.row_factory = sqlite3.Row
+    try:
+        if not _needs_v2_chapter_migration(conn):
+            return
+        conn.execute("PRAGMA foreign_keys = OFF;")
+        conn.execute("BEGIN IMMEDIATE;")
+        try:
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS repertoire_chapters (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    repertoire_id INTEGER NOT NULL REFERENCES repertoires(id) ON DELETE CASCADE,
+                    title TEXT NOT NULL,
+                    subtitle TEXT NOT NULL DEFAULT '',
+                    theme TEXT NOT NULL DEFAULT '',
+                    sort_order INTEGER NOT NULL DEFAULT 0,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                )
+                """
+            )
+            conn.execute(
+                """
+                CREATE INDEX IF NOT EXISTS idx_repertoire_chapters_rep
+                    ON repertoire_chapters(repertoire_id, sort_order, id)
+                """
+            )
+
+            reps = conn.execute("SELECT id, created_at, updated_at FROM repertoires ORDER BY id ASC").fetchall()
+            rep_to_chapter: dict[int, int] = {}
+            for rep in reps:
+                existing_ch = conn.execute(
+                    "SELECT id FROM repertoire_chapters WHERE repertoire_id = ? ORDER BY sort_order ASC, id ASC LIMIT 1",
+                    (rep["id"],),
+                ).fetchone()
+                if existing_ch is not None:
+                    rep_to_chapter[int(rep["id"])] = int(existing_ch["id"])
+                else:
+                    cur = conn.execute(
+                        """
+                        INSERT INTO repertoire_chapters (
+                            repertoire_id, title, subtitle, theme, sort_order, created_at, updated_at
+                        ) VALUES (?, '기본 챕터', '', '', 0, ?, ?)
+                        """,
+                        (rep["id"], rep["created_at"], rep["updated_at"]),
+                    )
+                    rep_to_chapter[int(rep["id"])] = int(cur.lastrowid)
+
+            conn.execute(
+                """
+                CREATE TABLE repertoire_nodes_v2 (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    repertoire_id INTEGER NOT NULL REFERENCES repertoires(id) ON DELETE CASCADE,
+                    chapter_id INTEGER NOT NULL REFERENCES repertoire_chapters(id) ON DELETE CASCADE,
+                    parent_id INTEGER REFERENCES repertoire_nodes_v2(id) ON DELETE CASCADE,
+                    ply INTEGER NOT NULL,
+                    move_san TEXT NOT NULL,
+                    move_uci TEXT NOT NULL,
+                    fen TEXT NOT NULL,
+                    normalized_fen TEXT NOT NULL,
+                    priority INTEGER NOT NULL DEFAULT 0,
+                    comment_title TEXT NOT NULL DEFAULT '',
+                    comment_body TEXT NOT NULL DEFAULT '',
+                    arrows_json TEXT NOT NULL DEFAULT '[]',
+                    highlights_json TEXT NOT NULL DEFAULT '[]',
+                    sm2_ease REAL NOT NULL DEFAULT 2.5,
+                    sm2_interval_days REAL NOT NULL DEFAULT 0.0,
+                    sm2_reps INTEGER NOT NULL DEFAULT 0,
+                    sm2_lapses INTEGER NOT NULL DEFAULT 0,
+                    next_due_at TEXT,
+                    UNIQUE(chapter_id, parent_id, move_uci)
+                )
+                """
+            )
+
+            old_nodes = conn.execute("SELECT * FROM repertoire_nodes ORDER BY id ASC").fetchall()
+            for row in old_nodes:
+                rep_id = int(row["repertoire_id"])
+                ch_id = rep_to_chapter.get(rep_id)
+                if ch_id is None:
+                    continue
+                conn.execute(
+                    """
+                    INSERT INTO repertoire_nodes_v2 (
+                        id, repertoire_id, chapter_id, parent_id, ply, move_san, move_uci, fen, normalized_fen,
+                        priority, comment_title, comment_body, arrows_json, highlights_json,
+                        sm2_ease, sm2_interval_days, sm2_reps, sm2_lapses, next_due_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        row["id"],
+                        rep_id,
+                        ch_id,
+                        row["parent_id"],
+                        row["ply"],
+                        row["move_san"],
+                        row["move_uci"],
+                        row["fen"],
+                        row["normalized_fen"],
+                        row["priority"],
+                        row["comment_title"],
+                        row["comment_body"],
+                        row["arrows_json"],
+                        row["highlights_json"],
+                        row["sm2_ease"],
+                        row["sm2_interval_days"],
+                        row["sm2_reps"],
+                        row["sm2_lapses"],
+                        row["next_due_at"],
+                    ),
+                )
+
+            conn.execute("DROP INDEX IF EXISTS uq_repertoire_root_move;")
+            conn.execute("DROP TABLE repertoire_nodes;")
+            conn.execute("ALTER TABLE repertoire_nodes_v2 RENAME TO repertoire_nodes;")
+            conn.execute(
+                """
+                CREATE UNIQUE INDEX IF NOT EXISTS uq_chapter_root_move
+                    ON repertoire_nodes(chapter_id, move_uci)
+                    WHERE parent_id IS NULL
+                """
+            )
+            conn.execute(
+                """
+                CREATE INDEX IF NOT EXISTS idx_repertoire_nodes_chapter_norm_fen
+                    ON repertoire_nodes(chapter_id, normalized_fen)
+                """
+            )
+            conn.execute(
+                """
+                CREATE INDEX IF NOT EXISTS idx_repertoire_nodes_norm_fen
+                    ON repertoire_nodes(repertoire_id, normalized_fen)
+                """
+            )
+
+            fk_errors = conn.execute("PRAGMA foreign_key_check;").fetchall()
+            if fk_errors:
+                raise RuntimeError(f"v1->v2 migration foreign key check failed: {fk_errors}")
+            conn.execute("COMMIT;")
+        except Exception:
+            conn.execute("ROLLBACK;")
+            raise
+        finally:
+            conn.execute("PRAGMA foreign_keys = ON;")
+    finally:
+        conn.close()
+
+
 def init_db(db_path: Path) -> None:
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    if db_path.exists():
+        _migrate_v1_to_v2_chapters(db_path)
     with get_connection(db_path) as conn:
         conn.executescript(SCHEMA_SQL)
         defaults = {

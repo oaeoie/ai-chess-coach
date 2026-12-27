@@ -26,8 +26,8 @@ def test_init_db_creates_tables_and_root_uniqueness(tmp_db_path):
             r["name"]
             for r in conn.execute("SELECT name FROM sqlite_master WHERE type='index'")
         }
-    assert {"repertoires", "repertoire_nodes", "opening_stats_cache", "app_settings"}.issubset(tables)
-    assert "uq_repertoire_root_move" in indexes
+    assert {"repertoires", "repertoire_chapters", "repertoire_nodes", "opening_stats_cache", "app_settings"}.issubset(tables)
+    assert "uq_chapter_root_move" in indexes
 
 
 def test_app_settings_defaults_and_persistence(tmp_db_path):
