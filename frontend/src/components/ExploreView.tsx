@@ -1,21 +1,25 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Chess } from "chess.js";
-import { FileText, Search } from "lucide-react";
+import { ChevronDown, ChevronUp, Cpu, FileText, Search, Sparkles, MessageSquare } from "lucide-react";
 import { apiClient } from "../api/client";
 import type {
   BoardArrow,
   CoachMode,
+  GenerateChaptersResponse,
   OpeningPreset,
   PositionAnalysis,
   Repertoire,
+  RepertoireChapter,
   RepertoireNode,
   Side,
   SkillTier,
 } from "../types/chess";
+import { ArchitectPanel } from "./ArchitectPanel";
+import { BookNotationPanel } from "./BookNotationPanel";
+import { ChapterSidebar } from "./ChapterSidebar";
 import { ChessBoardPanel } from "./ChessBoardPanel";
 import { CoachPanel, type CoachMessage } from "./CoachPanel";
 import { EngineReadout } from "./EngineReadout";
-import { RepertoireTree } from "./RepertoireTree";
 
 const INITIAL_FEN = new Chess().fen();
 
@@ -27,6 +31,9 @@ export interface ExploreViewProps {
   maiaElo: number;
   initialPosition?: { movesUci: string[]; fen?: string } | null;
   onRepertoireChanged: () => void;
+  onSelectRepertoire?: (repertoireId: number) => void;
+  onDrillChapter?: (repertoireId: number, chapterId: number) => void;
+  onOpenNewStudy?: () => void;
 }
 
 function replayMoves(startFen: string, movesUci: string[], uptoPly: number): { fen: string; movesSan: string[] } {
@@ -59,6 +66,38 @@ function extractPromotionPiece(piece?: string): "q" | "r" | "b" | "n" {
   return "q";
 }
 
+function extractMainlinePath(nodes: RepertoireNode[]): { movesUci: string[]; leaf: RepertoireNode | null } {
+  const path: string[] = [];
+  let list = nodes;
+  let last: RepertoireNode | null = null;
+  while (list.length > 0) {
+    const main = list[0];
+    path.push(main.move_uci);
+    last = main;
+    list = main.children;
+  }
+  return { movesUci: path, leaf: last };
+}
+
+function findNodeByPath(nodes: RepertoireNode[], pathUci: string[]): RepertoireNode | null {
+  if (pathUci.length === 0) return null;
+  let list = nodes;
+  let found: RepertoireNode | null = null;
+  for (const uci of pathUci) {
+    found = list.find((n) => n.move_uci === uci) ?? null;
+    if (!found) return null;
+    list = found.children;
+  }
+  return found;
+}
+
+function formatCompactEval(cp: number | null, mateIn: number | null): string {
+  if (mateIn !== null) return mateIn > 0 ? `M${mateIn}` : `-M${Math.abs(mateIn)}`;
+  if (cp === null) return "—";
+  const val = cp / 100;
+  return `${val >= 0 ? "+" : ""}${val.toFixed(2)}`;
+}
+
 export function ExploreView({
   repertoires,
   activeRepertoireId,
@@ -67,12 +106,21 @@ export function ExploreView({
   maiaElo,
   initialPosition,
   onRepertoireChanged,
+  onSelectRepertoire,
+  onDrillChapter,
+  onOpenNewStudy,
 }: ExploreViewProps) {
   const [startFen, setStartFen] = useState<string>(INITIAL_FEN);
   const [isStandardStart, setIsStandardStart] = useState<boolean>(true);
   const [movesUci, setMovesUci] = useState<string[]>([]);
   const [plyIndex, setPlyIndex] = useState<number>(0);
   const [orientation, setOrientation] = useState<Side>("white");
+
+  const [chapters, setChapters] = useState<RepertoireChapter[]>([]);
+  const [activeChapterId, setActiveChapterId] = useState<number | null>(null);
+  const [treeNodes, setTreeNodes] = useState<RepertoireNode[]>([]);
+  const [rightTab, setRightTab] = useState<"architect" | "coach">("architect");
+  const [showEngineDetail, setShowEngineDetail] = useState<boolean>(false);
 
   const [analysis, setAnalysis] = useState<PositionAnalysis | null>(null);
   const [analysisLoading, setAnalysisLoading] = useState<boolean>(false);
@@ -86,7 +134,6 @@ export function ExploreView({
   const [coachError, setCoachError] = useState<string | null>(null);
   const [lastSummary, setLastSummary] = useState<{ fen: string; title: string; body: string } | null>(null);
 
-  const [treeNodes, setTreeNodes] = useState<RepertoireNode[]>([]);
   const [openingQuery, setOpeningQuery] = useState("");
   const [openingHits, setOpeningHits] = useState<OpeningPreset[]>([]);
   const [showOpeningMenu, setShowOpeningMenu] = useState(false);
@@ -100,9 +147,17 @@ export function ExploreView({
   const [saveError, setSaveError] = useState<string | null>(null);
   const saveDialogRef = useRef<HTMLDialogElement | null>(null);
 
+  const pendingChapterSelectRef = useRef<number | null>(null);
+  const skipNextChapterBoardLoadRef = useRef<boolean>(false);
+
   const activeRep = useMemo(
     () => repertoires.find((r) => r.id === activeRepertoireId) ?? null,
     [repertoires, activeRepertoireId],
+  );
+
+  const activeChapter = useMemo(
+    () => chapters.find((c) => c.id === activeChapterId) ?? null,
+    [chapters, activeChapterId],
   );
 
   useEffect(() => {
@@ -111,10 +166,12 @@ export function ExploreView({
 
   useEffect(() => {
     if (!initialPosition) return;
+    skipNextChapterBoardLoadRef.current = true;
     setCoachArrows([]);
     setCoachHighlights([]);
     setLastSummary(null);
     setCoachMessages([]);
+    setRightTab("coach");
     if (initialPosition.movesUci.length > 0) {
       setStartFen(INITIAL_FEN);
       setIsStandardStart(true);
@@ -148,22 +205,99 @@ export function ExploreView({
     }
   }, []);
 
-  const loadTree = useCallback(async () => {
-    if (!activeRepertoireId) {
-      setTreeNodes([]);
-      return;
-    }
-    try {
-      const nodes = await apiClient.getRepertoireTree(activeRepertoireId);
-      setTreeNodes(nodes);
-    } catch {
-      setTreeNodes([]);
-    }
-  }, [activeRepertoireId]);
+  const loadChapters = useCallback(
+    async (preferredChapterId?: number | null) => {
+      if (!activeRepertoireId) {
+        setChapters([]);
+        setActiveChapterId(null);
+        setTreeNodes([]);
+        return;
+      }
+      try {
+        const list = await apiClient.listChapters(activeRepertoireId);
+        setChapters(list);
+        const pending = preferredChapterId ?? pendingChapterSelectRef.current;
+        pendingChapterSelectRef.current = null;
+        setActiveChapterId((prev) => {
+          if (pending && list.some((c) => c.id === pending)) return pending;
+          if (prev && list.some((c) => c.id === prev)) return prev;
+          return list[0]?.id ?? null;
+        });
+      } catch {
+        setChapters([]);
+        setActiveChapterId(null);
+      }
+    },
+    [activeRepertoireId],
+  );
 
   useEffect(() => {
-    void loadTree();
+    void loadChapters();
+  }, [loadChapters]);
+
+  const loadTree = useCallback(
+    async (autoLoadMainline = false) => {
+      if (!activeRepertoireId) {
+        setTreeNodes([]);
+        return;
+      }
+      try {
+        const nodes = await apiClient.getRepertoireTree(activeRepertoireId, activeChapterId);
+        setTreeNodes(nodes);
+        if (autoLoadMainline && !skipNextChapterBoardLoadRef.current && nodes.length > 0) {
+          const { movesUci: mainPath, leaf } = extractMainlinePath(nodes);
+          setStartFen(INITIAL_FEN);
+          setIsStandardStart(true);
+          setMovesUci(mainPath);
+          setPlyIndex(mainPath.length);
+          setCoachArrows(leaf?.arrows ?? []);
+          setCoachHighlights(leaf?.highlights ?? []);
+          setLastSummary(null);
+        }
+        skipNextChapterBoardLoadRef.current = false;
+      } catch {
+        setTreeNodes([]);
+      }
+    },
+    [activeRepertoireId, activeChapterId],
+  );
+
+  useEffect(() => {
+    void loadTree(true);
   }, [loadTree]);
+
+  // Sync saved book arrows & highlights when stepping through a chapter
+  const activeBookNode = useMemo(
+    () => (isStandardStart ? findNodeByPath(treeNodes, currentMovesUci) : null),
+    [isStandardStart, treeNodes, currentMovesUci],
+  );
+
+  // Keyboard ArrowLeft / ArrowRight navigation (ignoring inputs/textareas/selects)
+  useEffect(() => {
+    function handleKeyDown(e: KeyboardEvent) {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      if (e.key === "ArrowLeft") {
+        e.preventDefault();
+        setPlyIndex((i) => Math.max(0, i - 1));
+        clearPositionAnnotations(false);
+      } else if (e.key === "ArrowRight") {
+        e.preventDefault();
+        setPlyIndex((i) => Math.min(movesUci.length, i + 1));
+        clearPositionAnnotations(false);
+      }
+    }
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [movesUci.length, clearPositionAnnotations]);
 
   // Debounced, AbortController-cancellable live dual-engine analysis
   useEffect(() => {
@@ -309,33 +443,57 @@ export function ExploreView({
 
   const canSaveToRepertoire = Boolean(activeRepertoireId && isStandardStart && currentMovesUci.length > 0);
   const saveDisabledReason = !activeRepertoireId
-    ? "먼저 상단에서 레퍼토리를 생성·선택해 주세요."
+    ? "먼저 상단에서 연구(레퍼토리)를 생성·선택해 주세요."
     : !isStandardStart
       ? "레퍼토리는 1수(표준 초기 포지션)부터 시작하는 오프닝 라인만 저장할 수 있습니다."
       : currentMovesUci.length === 0
         ? "최소 1수 이상 둔 뒤 저장할 수 있습니다."
         : undefined;
 
+  function handleOpenSaveDialog() {
+    const matchedSummary = lastSummary && lastSummary.fen === currentFen ? lastSummary : null;
+    setSaveTitle(matchedSummary?.title || analysis?.opening?.name_ko || "");
+    setSaveBody(matchedSummary?.body || "");
+    setSaveError(null);
+    openModal(saveDialogRef);
+  }
+
   async function handleSaveLineSubmit(e: React.FormEvent) {
     e.preventDefault();
     if (!activeRepertoireId) return;
     setSaveError(null);
     try {
-      await apiClient.saveLine(activeRepertoireId, {
+      const saved = await apiClient.saveLine(activeRepertoireId, {
         moves_uci: currentMovesUci,
         comment_title: saveTitle,
         comment_body: saveBody,
         arrows: coachArrows,
         highlights: coachHighlights,
         start_fen: startFen,
+        chapter_id: activeChapterId,
       });
       closeModal(saveDialogRef);
-      await loadTree();
+      await loadChapters(saved.chapter_id ?? activeChapterId);
+      await loadTree(false);
       onRepertoireChanged();
     } catch (err) {
       setSaveError((err as Error).message);
     }
   }
+
+  function handleChaptersGenerated(result: GenerateChaptersResponse) {
+    const firstChapterId = result.chapters[0]?.chapter.id ?? null;
+    pendingChapterSelectRef.current = firstChapterId;
+    onRepertoireChanged();
+    if (result.repertoire.id !== activeRepertoireId) {
+      onSelectRepertoire?.(result.repertoire.id);
+    } else {
+      void loadChapters(firstChapterId);
+    }
+  }
+
+  const effectiveCoachArrows = coachArrows.length > 0 ? coachArrows : (activeBookNode?.arrows ?? []);
+  const effectiveHighlights = coachHighlights.length > 0 ? coachHighlights : (activeBookNode?.highlights ?? []);
 
   const combinedArrows: BoardArrow[] = useMemo(() => {
     const out: BoardArrow[] = [];
@@ -347,12 +505,35 @@ export function ExploreView({
       const uci = analysis.maia.predictions[0].move_uci;
       out.push({ from_sq: uci.slice(0, 2), to_sq: uci.slice(2, 4), color: "amber" });
     }
-    return [...out, ...coachArrows];
-  }, [showSfArrows, showMaiaArrows, analysis, coachArrows]);
+    return [...out, ...effectiveCoachArrows];
+  }, [showSfArrows, showMaiaArrows, analysis, effectiveCoachArrows]);
+
+  const sfTop = analysis?.stockfish.available ? analysis.stockfish.lines[0] : null;
+  const maiaTop = analysis?.maia.available ? analysis.maia.predictions[0] : null;
+  const blunderCount = analysis?.tempting_blunders.length ?? 0;
 
   return (
-    <div className="workspace">
-      <div className="col-left">
+    <div className="study-workspace">
+      {/* Column 1: Lichess Study Chapter Sidebar */}
+      <ChapterSidebar
+        activeRepertoire={activeRep}
+        chapters={chapters}
+        activeChapterId={activeChapterId}
+        onSelectChapter={(chId) => {
+          setActiveChapterId(chId);
+          clearPositionAnnotations(false);
+        }}
+        onChaptersChanged={(preferredId) => {
+          void loadChapters(preferredId);
+          onRepertoireChanged();
+        }}
+        onOpenArchitect={() => setRightTab("architect")}
+        onDrillChapter={onDrillChapter}
+        onOpenNewStudy={onOpenNewStudy}
+      />
+
+      {/* Column 2: Interactive Board + Compact Engine Strip + Chess-Book Notation */}
+      <div className="study-center">
         <section className="card">
           <div className="opening-bar">
             <Search size={16} style={{ alignSelf: "center", color: "var(--muted)" }} />
@@ -398,7 +579,7 @@ export function ExploreView({
             fen={currentFen}
             orientation={orientation}
             arrows={combinedArrows}
-            highlights={coachHighlights}
+            highlights={effectiveHighlights}
             onPieceDrop={handlePieceDrop}
             onFlip={() => setOrientation((prev) => (prev === "white" ? "black" : "white"))}
             onPrev={() => {
@@ -419,16 +600,73 @@ export function ExploreView({
             canPrev={plyIndex > 0}
             canNext={plyIndex < movesUci.length}
             extraControls={
-              <span className="muted">
-                {currentMovesSan.length > 0 ? currentMovesSan.join(" ") : "초기 포지션"}
+              <span className="muted" style={{ fontSize: "0.8rem" }}>
+                {currentMovesSan.length > 0 ? `${currentMovesSan.length}플라이` : "초기 보드"} · ←/→ 이동
               </span>
             }
           />
+
+          {/* Compact Expandable Stockfish / Maia Strip */}
+          <div className="engine-strip">
+            <div className="engine-strip-summary">
+              <Cpu size={14} color="var(--accent)" />
+              {analysisLoading ? (
+                <span className="muted">엔진 분석 중...</span>
+              ) : (
+                <>
+                  <span>
+                    SF:{" "}
+                    <strong className="eval-badge">
+                      {sfTop ? `${formatCompactEval(sfTop.eval_cp, sfTop.mate_in)} ${sfTop.move_san}` : "미연결"}
+                    </strong>
+                  </span>
+                  <span className="muted">|</span>
+                  <span>
+                    Maia {maiaElo}:{" "}
+                    <strong className="prob-badge">
+                      {maiaTop ? `${maiaTop.move_san} ${Math.round(maiaTop.probability * 100)}%` : "미설치"}
+                    </strong>
+                  </span>
+                  {blunderCount > 0 && (
+                    <span className="tag" style={{ borderColor: "var(--danger)", color: "#f69696" }}>
+                      함정 경고 {blunderCount}
+                    </span>
+                  )}
+                </>
+              )}
+            </div>
+            <button
+              type="button"
+              className="strip-toggle-btn"
+              onClick={() => setShowEngineDetail((v) => !v)}
+            >
+              엔진 상세 {showEngineDetail ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
+            </button>
+          </div>
         </section>
 
-        <RepertoireTree
+        {showEngineDetail && (
+          <EngineReadout
+            analysis={analysis}
+            loading={analysisLoading}
+            showSfArrows={showSfArrows}
+            showMaiaArrows={showMaiaArrows}
+            onToggleSfArrows={() => setShowSfArrows((v) => !v)}
+            onToggleMaiaArrows={() => setShowMaiaArrows((v) => !v)}
+            onPickCandidateMove={(uci) => {
+              setRightTab("coach");
+              void runCoach("compare", undefined, uci);
+            }}
+          />
+        )}
+
+        <BookNotationPanel
           repertoireId={activeRepertoireId}
+          activeChapter={activeChapter}
           nodes={treeNodes}
+          currentMovesUci={currentMovesUci}
+          canSaveToRepertoire={canSaveToRepertoire}
+          saveDisabledReason={saveDisabledReason}
           onSelectPath={(pathUci, node) => {
             setStartFen(INITIAL_FEN);
             setIsStandardStart(true);
@@ -438,43 +676,63 @@ export function ExploreView({
             setCoachArrows(node.arrows || []);
             setCoachHighlights(node.highlights || []);
           }}
+          onOpenSaveDialog={handleOpenSaveDialog}
           onRefresh={() => {
-            void loadTree();
+            void loadTree(false);
+            void loadChapters(activeChapterId);
             onRepertoireChanged();
           }}
         />
       </div>
 
-      <div className="col-right">
-        <EngineReadout
-          analysis={analysis}
-          loading={analysisLoading}
-          showSfArrows={showSfArrows}
-          showMaiaArrows={showMaiaArrows}
-          onToggleSfArrows={() => setShowSfArrows((v) => !v)}
-          onToggleMaiaArrows={() => setShowMaiaArrows((v) => !v)}
-          onPickCandidateMove={(uci) => void runCoach("compare", undefined, uci)}
-        />
+      {/* Column 3: 2-Tab Right Panel (AI Repertoire Architect / Position Coach) */}
+      <div className="study-right">
+        <div className="card right-panel-card">
+          <div className="panel-tabs" role="tablist" aria-label="AI 코치 패널">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={rightTab === "architect"}
+              className={rightTab === "architect" ? "active" : ""}
+              onClick={() => setRightTab("architect")}
+            >
+              <Sparkles size={14} /> 레퍼토리 설계
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={rightTab === "coach"}
+              className={rightTab === "coach" ? "active" : ""}
+              onClick={() => setRightTab("coach")}
+            >
+              <MessageSquare size={14} /> 포지션 코치
+            </button>
+          </div>
 
-        <CoachPanel
-          userRating={userRating}
-          skillTier={skillTier}
-          messages={coachMessages}
-          loading={coachLoading}
-          error={coachError}
-          canSaveToRepertoire={canSaveToRepertoire}
-          saveDisabledReason={saveDisabledReason}
-          onQuickAction={(mode) => void runCoach(mode)}
-          onSendQuestion={(q) => void runCoach("chat", q)}
-          onClearMessages={() => clearPositionAnnotations(true)}
-          onOpenSaveDialog={() => {
-            const matchedSummary = lastSummary && lastSummary.fen === currentFen ? lastSummary : null;
-            setSaveTitle(matchedSummary?.title || analysis?.opening?.name_ko || "");
-            setSaveBody(matchedSummary?.body || "");
-            setSaveError(null);
-            openModal(saveDialogRef);
-          }}
-        />
+          {rightTab === "architect" ? (
+            <ArchitectPanel
+              activeRepertoire={activeRep}
+              userRating={userRating}
+              skillTier={skillTier}
+              maiaElo={maiaElo}
+              onChaptersGenerated={handleChaptersGenerated}
+            />
+          ) : (
+            <CoachPanel
+              userRating={userRating}
+              skillTier={skillTier}
+              messages={coachMessages}
+              loading={coachLoading}
+              error={coachError}
+              canSaveToRepertoire={canSaveToRepertoire}
+              saveDisabledReason={saveDisabledReason}
+              onQuickAction={(mode) => void runCoach(mode)}
+              onSendQuestion={(q) => void runCoach("chat", q)}
+              onClearMessages={() => clearPositionAnnotations(true)}
+              onOpenSaveDialog={handleOpenSaveDialog}
+            />
+          )}
+        </div>
       </div>
 
       <dialog ref={importDialogRef} aria-labelledby="import-dialog-title">
@@ -502,24 +760,27 @@ export function ExploreView({
 
       <dialog ref={saveDialogRef} aria-labelledby="save-dialog-title">
         <h1 id="save-dialog-title" style={{ margin: 0, fontSize: "1.05rem" }}>
-          현재 라인을 레퍼토리에 저장
+          현재 수순을 {activeChapter ? `'${activeChapter.title}'` : "챕터"}에 저장
         </h1>
-        <div className="muted">
-          대상 레퍼토리: <strong>{activeRep?.name ?? "-"}</strong> ({currentMovesSan.join(" ")})
-        </div>
         <form onSubmit={handleSaveLineSubmit} style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+          <div className="muted">수순: {currentMovesSan.join(" ")}</div>
           <input
             type="text"
             value={saveTitle}
             onChange={(e) => setSaveTitle(e.target.value)}
-            placeholder="핵심 아이디어 제목 (예: c3-d4 중앙 돌파 준비)"
-            style={{ padding: "7px 10px", background: "var(--bg)", border: "1px solid var(--border)", borderRadius: 7 }}
+            placeholder="핵심 아이디어 제목 (예: c3로 d4 중앙 준비)"
+            style={{
+              background: "var(--bg)",
+              border: "1px solid var(--border)",
+              borderRadius: 7,
+              padding: "7px 10px",
+            }}
           />
           <textarea
             className="textarea-full"
             value={saveBody}
             onChange={(e) => setSaveBody(e.target.value)}
-            placeholder="체스 책 스타일 노트 (드릴에서 틀렸을 때 힌트로 표시됩니다)"
+            placeholder="체스 책 스타일 메모를 적거나, 포지션 코치의 '책 스타일 요약 만들기' 결과를 그대로 저장하세요..."
           />
           {saveError && <div className="blunder-alert">{saveError}</div>}
           <div className="btn-row" style={{ justifyContent: "flex-end" }}>

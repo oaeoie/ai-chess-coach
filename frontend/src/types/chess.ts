@@ -118,11 +118,26 @@ export interface Repertoire {
   created_at: string;
   updated_at: string;
   node_count: number;
+  chapter_count?: number;
+}
+
+export interface RepertoireChapter {
+  id: number;
+  repertoire_id: number;
+  title: string;
+  subtitle: string;
+  theme: string;
+  sort_order: number;
+  node_count: number;
+  due_count: number;
+  created_at: string;
+  updated_at: string;
 }
 
 export interface RepertoireNode {
   id: number;
   repertoire_id: number;
+  chapter_id?: number;
   parent_id: number | null;
   ply: number;
   move_san: string;
@@ -160,6 +175,8 @@ export interface DrillStep {
 export interface DrillSessionLine {
   repertoire_id: number;
   repertoire_name: string;
+  chapter_id?: number | null;
+  chapter_title?: string;
   side: Side;
   line_node_ids: number[];
   moves_uci: string[];
@@ -184,4 +201,45 @@ export interface MaiaPlayResponse {
   move_san?: string | null;
   probability?: number | null;
   error?: string | null;
+}
+
+export interface BlueprintChapter {
+  title: string;
+  subtitle: string;
+  theme: string;
+  seed_moves_san: string[];
+  seed_moves_uci: string[];
+  target_plies: number;
+  expected_frequency_note: string;
+}
+
+export interface ChapterBlueprint {
+  repertoire_name: string;
+  side: Side;
+  chapters: BlueprintChapter[];
+}
+
+export interface ArchitectChatResponse {
+  reply_markdown_ko: string;
+  suggested_choices: string[];
+  blueprint: ChapterBlueprint | null;
+}
+
+export interface GenerateChapterSpec {
+  title: string;
+  subtitle: string;
+  theme: string;
+  seed_moves_san: string[];
+  target_plies: number;
+}
+
+export interface GeneratedChapterResult {
+  chapter: RepertoireChapter;
+  lines_saved: number;
+  nodes_annotated: number;
+}
+
+export interface GenerateChaptersResponse {
+  repertoire: Repertoire;
+  chapters: GeneratedChapterResult[];
 }

@@ -38,6 +38,7 @@ const sampleRepertoires = [
 describe("ExploreView", () => {
   beforeEach(() => {
     vi.restoreAllMocks();
+    vi.spyOn(apiClient, "listChapters").mockResolvedValue([]);
     vi.spyOn(apiClient, "getRepertoireTree").mockResolvedValue([]);
     vi.spyOn(apiClient, "searchOpenings").mockResolvedValue([]);
     vi.spyOn(apiClient, "analyzePosition").mockResolvedValue({
@@ -138,6 +139,7 @@ describe("ExploreView", () => {
     fireEvent.click(screen.getByTestId("drop-e2e4"));
     expect(askSpy).not.toHaveBeenCalled();
 
+    fireEvent.click(screen.getByRole("tab", { name: /포지션 코치/i }));
     fireEvent.click(screen.getByRole("button", { name: /이 포지션 플랜/i }));
     await waitFor(() => {
       expect(askSpy).toHaveBeenCalledTimes(1);
@@ -167,5 +169,38 @@ describe("ExploreView", () => {
     const beforeFen = screen.getByTestId("mock-chessboard").getAttribute("data-fen");
     expect(() => fireEvent.click(screen.getByTestId("drop-illegal"))).not.toThrow();
     expect(screen.getByTestId("mock-chessboard").getAttribute("data-fen")).toBe(beforeFen);
+  });
+
+  it("navigates board moves with ArrowLeft/ArrowRight except when focused inside text inputs", () => {
+    render(
+      <ExploreView
+        repertoires={sampleRepertoires}
+        activeRepertoireId={1}
+        userRating={1200}
+        skillTier="intermediate"
+        maiaElo={1450}
+        onRepertoireChanged={vi.fn()}
+      />,
+    );
+
+    const startFen = screen.getByTestId("mock-chessboard").getAttribute("data-fen");
+    fireEvent.click(screen.getByTestId("drop-e2e4"));
+    const afterE4Fen = screen.getByTestId("mock-chessboard").getAttribute("data-fen");
+    expect(afterE4Fen).not.toBe(startFen);
+
+    // ArrowLeft inside an input MUST NOT change board ply
+    const searchInput = screen.getByPlaceholderText(/오프닝 검색/i);
+    searchInput.focus();
+    fireEvent.keyDown(searchInput, { key: "ArrowLeft" });
+    expect(screen.getByTestId("mock-chessboard").getAttribute("data-fen")).toBe(afterE4Fen);
+
+    // ArrowLeft on document body navigates back to start position
+    searchInput.blur();
+    fireEvent.keyDown(window, { key: "ArrowLeft" });
+    expect(screen.getByTestId("mock-chessboard").getAttribute("data-fen")).toBe(startFen);
+
+    // ArrowRight navigates forward again
+    fireEvent.keyDown(window, { key: "ArrowRight" });
+    expect(screen.getByTestId("mock-chessboard").getAttribute("data-fen")).toBe(afterE4Fen);
   });
 });

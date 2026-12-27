@@ -1,16 +1,20 @@
 import type {
   AppSettings,
+  ArchitectChatResponse,
   AttemptResult,
   BoardArrow,
   CoachMode,
   CoachResponse,
   DrillSessionLine,
+  GenerateChapterSpec,
+  GenerateChaptersResponse,
   HealthResponse,
   MaiaPlayResponse,
   OpeningPreset,
   ParseInputResponse,
   PositionAnalysis,
   Repertoire,
+  RepertoireChapter,
   RepertoireNode,
   Side,
   SkillTier,
@@ -98,6 +102,36 @@ export const apiClient = {
     });
   },
 
+  architectChat(payload: {
+    message: string;
+    side: Side;
+    repertoire_id?: number | null;
+    history?: Array<{ role: string; content: string }>;
+    user_rating: number;
+    skill_tier: SkillTier;
+    maia_elo: number;
+  }): Promise<ArchitectChatResponse> {
+    return requestJson<ArchitectChatResponse>("/api/architect/chat", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  },
+
+  generateChapters(payload: {
+    repertoire_id?: number | null;
+    repertoire_name?: string | null;
+    side: Side;
+    elo: number;
+    user_rating: number;
+    skill_tier: SkillTier;
+    chapters: GenerateChapterSpec[];
+  }): Promise<GenerateChaptersResponse> {
+    return requestJson<GenerateChaptersResponse>("/api/architect/generate-chapters", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  },
+
   listRepertoires(): Promise<Repertoire[]> {
     return requestJson<Repertoire[]>("/api/repertoires");
   },
@@ -115,8 +149,46 @@ export const apiClient = {
     });
   },
 
-  getRepertoireTree(repertoireId: number): Promise<RepertoireNode[]> {
-    return requestJson<RepertoireNode[]>(`/api/repertoires/${repertoireId}/tree`);
+  listChapters(repertoireId: number): Promise<RepertoireChapter[]> {
+    return requestJson<RepertoireChapter[]>(`/api/repertoires/${repertoireId}/chapters`);
+  },
+
+  createChapter(
+    repertoireId: number,
+    payload: { title: string; subtitle?: string; theme?: string },
+  ): Promise<RepertoireChapter> {
+    return requestJson<RepertoireChapter>(`/api/repertoires/${repertoireId}/chapters`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  },
+
+  updateChapter(
+    chapterId: number,
+    payload: { title?: string; subtitle?: string; theme?: string },
+  ): Promise<RepertoireChapter> {
+    return requestJson<RepertoireChapter>(`/api/repertoires/chapters/${chapterId}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    });
+  },
+
+  reorderChapter(chapterId: number, newOrder: number): Promise<RepertoireChapter[]> {
+    return requestJson<RepertoireChapter[]>(`/api/repertoires/chapters/${chapterId}/reorder`, {
+      method: "POST",
+      body: JSON.stringify({ new_order: newOrder }),
+    });
+  },
+
+  deleteChapter(chapterId: number): Promise<{ deleted: boolean }> {
+    return requestJson<{ deleted: boolean }>(`/api/repertoires/chapters/${chapterId}`, {
+      method: "DELETE",
+    });
+  },
+
+  getRepertoireTree(repertoireId: number, chapterId?: number | null): Promise<RepertoireNode[]> {
+    const qs = chapterId != null ? `?chapter_id=${chapterId}` : "";
+    return requestJson<RepertoireNode[]>(`/api/repertoires/${repertoireId}/tree${qs}`);
   },
 
   saveLine(
@@ -128,6 +200,7 @@ export const apiClient = {
       arrows?: BoardArrow[];
       highlights?: string[];
       start_fen?: string | null;
+      chapter_id?: number | null;
     },
   ): Promise<RepertoireNode> {
     return requestJson<RepertoireNode>(`/api/repertoires/${repertoireId}/save-line`, {
@@ -159,21 +232,29 @@ export const apiClient = {
     });
   },
 
-  exportPgn(repertoireId: number): Promise<{ pgn: string }> {
-    return requestJson<{ pgn: string }>(`/api/repertoires/${repertoireId}/export-pgn`);
+  exportPgn(repertoireId: number, chapterId?: number | null): Promise<{ pgn: string }> {
+    const qs = chapterId != null ? `?chapter_id=${chapterId}` : "";
+    return requestJson<{ pgn: string }>(`/api/repertoires/${repertoireId}/export-pgn${qs}`);
   },
 
-  importPgn(repertoireId: number, pgn: string): Promise<{ added_nodes: number }> {
+  importPgn(
+    repertoireId: number,
+    pgn: string,
+    chapterId?: number | null,
+  ): Promise<{ added_nodes: number }> {
     return requestJson<{ added_nodes: number }>(`/api/repertoires/${repertoireId}/import-pgn`, {
       method: "POST",
-      body: JSON.stringify({ pgn }),
+      body: JSON.stringify({ pgn, chapter_id: chapterId ?? null }),
     });
   },
 
-  nextDrill(repertoireId?: number | null): Promise<DrillSessionLine | null> {
+  nextDrill(repertoireId?: number | null, chapterId?: number | null): Promise<DrillSessionLine | null> {
     return requestJson<DrillSessionLine | null>("/api/drill/next", {
       method: "POST",
-      body: JSON.stringify({ repertoire_id: repertoireId ?? null }),
+      body: JSON.stringify({
+        repertoire_id: repertoireId ?? null,
+        chapter_id: chapterId ?? null,
+      }),
     });
   },
 
