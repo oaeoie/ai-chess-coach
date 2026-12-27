@@ -1,0 +1,209 @@
+name: Build & Release Windows Portable App
+
+on:
+  push:
+    branches:
+      - main
+    paths-ignore:
+      - "README.md"
+      - "docs/**"
+  workflow_dispatch:
+    inputs:
+      include_maia:
+        description: "Maia-2 + CPU PyTorch까지 zip에 함께 포함할지 여부 (용량 약 500MB+)"
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-windows-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-windows-bundle:
+    runs-on: windows-latest
+    env:
+      PYTHON_EMBED_VERSION: "3.12.10"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Test & build frontend
+        working-directory: frontend
+        shell: pwsh
+        run: |
+          npm ci
+          npm test
+          npm run build
+
+      - name: Download portable Python 3.12 embeddable runtime
+        shell: pwsh
+        run: |
+          $stage = Join-Path $PWD "dist\ai-chess-coach"
+          $pyDir = Join-Path $stage "runtime\python"
+          New-Item -ItemType Directory -Force -Path $pyDir | Out-Null
+
+          $pyZip = Join-Path $env:RUNNER_TEMP "python-embed.zip"
+          $pyUrl = "https://www.python.org/ftp/python/$($env:PYTHON_EMBED_VERSION)/python-$($env:PYTHON_EMBED_VERSION)-embed-amd64.zip"
+          Invoke-WebRequest -Uri $pyUrl -OutFile $pyZip
+          Expand-Archive -Path $pyZip -DestinationPath $pyDir -Force
+
+          # Enable site-packages and relative backend path in python312._pth
+          $pthFile = Get-ChildItem -Path $pyDir -Filter "python*._pth" | Select-Object -First 1
+          @(
+            "python312.zip",
+            ".",
+            "Lib\site-packages",
+            "..\..\backend",
+            "import site"
+          ) | Set-Content -Path $pthFile.FullName -Encoding ASCII
+
+          # Install pip into portable Python
+          $getPip = Join-Path $env:RUNNER_TEMP "get-pip.py"
+          Invoke-WebRequest -Uri "https://bootstrap.pypa.io/get-pip.py" -OutFile $getPip
+          & (Join-Path $pyDir "python.exe") $getPip --no-warn-script-location
+
+      - name: Install backend dependencies into portable Python
+        shell: pwsh
+        run: |
+          $pyExe = Join-Path $PWD "dist\ai-chess-coach\runtime\python\python.exe"
+          $reqsFile = Join-Path $env:RUNNER_TEMP "backend-reqs.txt"
+          & $pyExe -c "import tomllib, pathlib; d = tomllib.loads(pathlib.Path('backend/pyproject.toml').read_text(encoding='utf-8')); pathlib.Path(r'$reqsFile').write_text('\n'.join(d['project']['dependencies']) + '\n', encoding='utf-8')"
+          & $pyExe -m pip install --no-cache-dir --no-warn-script-location -r $reqsFile
+
+          if ("${{ inputs.include_maia }}" -eq "true") {
+            Write-Host "Installing CPU PyTorch + Maia-2 into portable bundle..."
+            & $pyExe -m pip install --no-cache-dir --no-warn-script-location --index-url https://download.pytorch.org/whl/cpu "torch>=2.8,<2.9"
+            & $pyExe -m pip install --no-cache-dir --no-warn-script-location maia2
+          }
+
+      - name: Download official Windows Stockfish binary
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $binDir = Join-Path $PWD "dist\ai-chess-coach\bin"
+          New-Item -ItemType Directory -Force -Path $binDir | Out-Null
+
+          $release = Invoke-RestMethod -Uri "https://api.github.com/repos/official-stockfish/Stockfish/releases/latest" -Headers @{ "User-Agent" = "ai-chess-coach-ci" }
+          $asset = $release.assets | Where-Object { $_.name -like "stockfish-windows-x86-64-universal*.zip" } | Select-Object -First 1
+          if (-not $asset) {
+            $asset = $release.assets | Where-Object { $_.name -like "stockfish-windows-x86-64-avx2*.zip" } | Select-Object -First 1
+          }
+          if (-not $asset) {
+            $asset = $release.assets | Where-Object { $_.name -like "stockfish-windows-x86-64*.zip" } | Select-Object -First 1
+          }
+          if (-not $asset) {
+            throw "Could not find a Windows x86-64 Stockfish asset in the latest release."
+          }
+
+          $sfZip = Join-Path $env:RUNNER_TEMP "stockfish.zip"
+          $sfOut = Join-Path $env:RUNNER_TEMP "stockfish-extract"
+          Write-Host "Downloading $($asset.name)..."
+          Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $sfZip
+          Expand-Archive -Path $sfZip -DestinationPath $sfOut -Force
+
+          $sfExe = Get-ChildItem -Path $sfOut -Recurse -Filter "*.exe" | Select-Object -First 1
+          if (-not $sfExe) {
+            throw "Stockfish .exe not found inside extracted archive."
+          }
+          Copy-Item -Path $sfExe.FullName -Destination (Join-Path $binDir "stockfish.exe") -Force
+
+      - name: Assemble portable Windows bundle
+        shell: pwsh
+        run: |
+          $stage = Join-Path $PWD "dist\ai-chess-coach"
+          New-Item -ItemType Directory -Force -Path (Join-Path $stage "backend") | Out-Null
+
+          Copy-Item -Path "backend\app" -Destination (Join-Path $stage "backend\app") -Recurse -Force
+          Copy-Item -Path "backend\static" -Destination (Join-Path $stage "backend\static") -Recurse -Force
+          Copy-Item -Path "backend\pyproject.toml" -Destination (Join-Path $stage "backend\pyproject.toml") -Force
+          Copy-Item -Path ".env.example" -Destination (Join-Path $stage ".env.example") -Force
+          Copy-Item -Path "start.bat" -Destination (Join-Path $stage "start.bat") -Force
+          Copy-Item -Path "start.ps1" -Destination (Join-Path $stage "start.ps1") -Force
+          Copy-Item -Path "install_maia.bat" -Destination (Join-Path $stage "install_maia.bat") -Force
+          Copy-Item -Path "README.md" -Destination (Join-Path $stage "README.md") -Force
+
+          # Clean any stray pycache directories
+          Get-ChildItem -Path $stage -Recurse -Directory -Filter "__pycache__" | Remove-Item -Recurse -Force
+
+      - name: Run backend tests & portable bundle smoke check (with real Windows Stockfish)
+        shell: pwsh
+        run: |
+          $stage = Join-Path $PWD "dist\ai-chess-coach"
+          $pyExe = Join-Path $stage "runtime\python\python.exe"
+
+          # Run full pytest suite using a temporary pytest install in runner temp
+          $testDeps = Join-Path $env:RUNNER_TEMP "test-site"
+          & $pyExe -m pip install --no-cache-dir --target $testDeps pytest pytest-asyncio
+          $env:PYTHONPATH = "$testDeps;$PWD\backend"
+          & $pyExe -m pytest backend/tests -v
+          Remove-Item Env:PYTHONPATH
+
+          # Smoke-test the assembled portable bundle itself (zero extra PYTHONPATH)
+          Push-Location $stage
+          & $pyExe -c "from fastapi.testclient import TestClient; from app.main import create_app; c = TestClient(create_app()); r1 = c.get('/'); r2 = c.get('/api/health'); print('HEALTH:', r2.json()); assert r1.status_code == 200 and 'AI 체스 코치' in r1.text; assert r2.status_code == 200 and r2.json()['stockfish_available'] is True; r3 = c.post('/api/analysis/position', json={'fen':'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1','moves_uci':[],'elo':1450,'skill_tier':'intermediate'}); assert r3.status_code == 200 and len(r3.json()['stockfish']['lines']) >= 1; print('PORTABLE BUNDLE SMOKE OK')"
+          Remove-Item -Recurse -Force -ErrorAction SilentlyContinue (Join-Path $stage "data")
+          Pop-Location
+
+      - name: Package zip archive
+        shell: pwsh
+        run: |
+          $zipName = if ("${{ inputs.include_maia }}" -eq "true") { "ai-chess-coach-windows-full.zip" } else { "ai-chess-coach-windows.zip" }
+          $zipPath = Join-Path $PWD "dist\$zipName"
+          if (Test-Path $zipPath) { Remove-Item $zipPath -Force }
+          Compress-Archive -Path "dist\ai-chess-coach\*" -DestinationPath $zipPath -CompressionLevel Optimal
+          "ZIP_NAME=$zipName" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "ZIP_PATH=$zipPath" | Out-File -FilePath $env:GITHUB_ENV -Append
+          Get-Item $zipPath | Select-Object Name, @{Name='SizeMB';Expression={[math]::Round($_.Length / 1MB, 1)}}
+
+      - name: Publish to GitHub Release (latest)
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $shortSha = "${{ github.sha }}".Substring(0, 7)
+          $notes = @(
+            "## AI 체스 코치 Windows 포터블 패키지 ($shortSha)",
+            "",
+            "Python, Node.js, Stockfish를 따로 설치할 필요 없이 바로 실행할 수 있는 Windows 번들입니다.",
+            "",
+            "### 포함된 구성",
+            "- 포터블 Python $($env:PYTHON_EMBED_VERSION) 런타임 + 백엔드 패키지 전체",
+            "- 빌드된 React 웹 UI (backend/static)",
+            "- 공식 Windows Stockfish (bin/stockfish.exe)",
+            "- Maia-2 원클릭 설치 스크립트 (install_maia.bat)",
+            "",
+            "### 사용 방법",
+            "1. 아래 $($env:ZIP_NAME)을 내려받아 원하는 폴더에 압축을 풉니다.",
+            "2. 최초 1회 .env.example을 .env로 복사하고 GEMINI_API_KEY를 입력합니다.",
+            "3. (선택) Maia-2 인간 예측·스파링을 쓰려면 install_maia.bat을 한 번 실행합니다.",
+            "4. start.bat을 더블클릭하면 브라우저가 자동으로 열립니다.",
+            "5. 추후 업데이트 시 새 zip을 같은 폴더에 덮어써도 .env와 내 레퍼토리 DB(data/chess_coach.db)는 그대로 유지됩니다."
+          ) -join "`n"
+
+          $notesFile = Join-Path $env:RUNNER_TEMP "release-notes.md"
+          Set-Content -Path $notesFile -Value $notes -Encoding UTF8
+
+          $ErrorActionPreference = "Continue"
+          gh release view latest *> $null
+          $releaseExists = ($LASTEXITCODE -eq 0)
+          $ErrorActionPreference = "Stop"
+
+          if ($releaseExists) {
+            gh release edit latest --target main --title "AI Chess Coach Windows (latest - $shortSha)" --notes-file $notesFile
+            gh release upload latest "$($env:ZIP_PATH)" --clobber
+          } else {
+            gh release create latest "$($env:ZIP_PATH)" --target main --title "AI Chess Coach Windows (latest - $shortSha)" --notes-file $notesFile
+          }

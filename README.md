@@ -4,7 +4,21 @@ Windows PC 로컬 환경에서 **Stockfish + Maia-2 + Gemini API**를 결합해,
 
 ---
 
-## Windows 초기 설치 (최초 1회)
+## 가장 쉬운 실행 방법 — Windows 포터블 패키지 (추천)
+
+`main` 브랜치가 업데이트될 때마다 GitHub Actions가 **포터블 Python 3.12 + 백엔드 + 빌드된 웹 UI + 공식 Windows Stockfish**를 한 번에 묶어 **GitHub Releases (`latest`)**에 자동 업로드합니다.
+
+1. GitHub 저장소의 **Releases → `latest`**에서 `ai-chess-coach-windows.zip`을 내려받아 압축을 풉니다.
+2. 최초 1회 `.env.example`을 `.env`로 복사하고 [Google AI Studio](https://aistudio.google.com/apikey)에서 발급받은 `GEMINI_API_KEY`를 입력합니다.
+3. *(선택)* Maia-2 인간 예측·스파링을 쓰려면 동봉된 **`install_maia.bat`**을 한 번 더블클릭합니다.
+4. **`start.bat`**을 더블클릭하면 브라우저가 자동으로 `http://127.0.0.1:8000`으로 열립니다.
+
+> **업데이트 시 데이터 유지:** 새 `ai-chess-coach-windows.zip`을 같은 폴더에 덮어써도 `.env`와 내 레퍼토리 DB(`data/chess_coach.db`)는 zip에 포함되지 않으므로 그대로 유지됩니다.  
+> *(Maia-2까지 아예 zip에 포함된 올인원 빌드가 필요하면 GitHub Actions → `Build & Release Windows Portable App` → `Run workflow`에서 `include_maia: true`를 선택해 실행할 수 있습니다.)*
+
+---
+
+## 개발자용 수동 설치 (소스에서 직접 실행)
 
 ### 1. Python 백엔드 설치 (Python 3.10~3.12)
 ```powershell
@@ -13,40 +27,20 @@ python -m venv .venv
 .venv\Scripts\activate
 pip install -e ".[dev]"
 ```
-
-- **Maia-2 인간 예측 엔진(선택·권장):**
-  ```powershell
-  pip install maia2
-  ```
-  *(설치하지 않아도 앱은 정상 실행되며, 설치 시 1100~1900 인간 예측과 드릴 후 Maia 스파링이 활성화됩니다.)*
+- Maia-2 추가 설치(선택): `pip install maia2`
 
 ### 2. Stockfish 실행 파일 배치
 1. [Stockfish 공식 다운로드](https://stockfishchess.org/download/windows/)에서 Windows용 `.exe`를 내려받습니다.
-2. 프로젝트 루트의 `bin/stockfish.exe` 경로에 넣거나, `.env` 파일의 `STOCKFISH_PATH`에 경로를 지정합니다.
+2. 프로젝트 루트의 `bin/stockfish.exe` 경로에 넣거나 `.env`의 `STOCKFISH_PATH`에 경로를 지정합니다.
 
-### 3. Gemini API 키 설정
-1. `.env.example`을 `.env`로 복사합니다.
-2. [Google AI Studio](https://aistudio.google.com/apikey)에서 발급받은 키를 `.env`의 `GEMINI_API_KEY=` 뒤에 입력합니다.
-   *(기본 모델은 `gemini-helium`이며 `.env`의 `GEMINI_MODEL`로 언제든 바꿀 수 있습니다.)*
-
-### 4. 프론트엔드 빌드 (이미 `backend/static`이 빌드되어 있다면 생략 가능)
+### 3. 프론트엔드 빌드 및 실행
 ```powershell
 cd frontend
 npm install
 npm run build
+cd ..
+.\start.bat
 ```
-
----
-
-## 실행 방법
-
-프로젝트 루트에서 **`start.bat`**을 더블클릭하거나 PowerShell에서 실행합니다.
-
-```powershell
-.\start.ps1
-```
-
-브라우저가 자동으로 `http://127.0.0.1:8000`으로 열립니다.
 
 ---
 

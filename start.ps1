@@ -6,9 +6,15 @@ if (-not (Test-Path ".env")) {
     Write-Host "[안내] .env 파일을 생성했습니다. Gemini 해설을 쓰려면 .env에 GEMINI_API_KEY를 입력해 주세요." -ForegroundColor Yellow
 }
 
-$pythonExe = Join-Path $PSScriptRoot "backend\.venv\Scripts\python.exe"
-if (-not (Test-Path $pythonExe)) {
-    Write-Host "[안내] backend\.venv가 없습니다. README.md의 설치 단계를 먼저 실행해 주세요." -ForegroundColor Red
+$portablePy = Join-Path $PSScriptRoot "runtime\python\python.exe"
+$venvPy = Join-Path $PSScriptRoot "backend\.venv\Scripts\python.exe"
+
+if (Test-Path $portablePy) {
+    $pythonExe = $portablePy
+} elseif (Test-Path $venvPy) {
+    $pythonExe = $venvPy
+} else {
+    Write-Host "[안내] Python 런타임(runtime\python 또는 backend\.venv)을 찾지 못했습니다. README.md를 확인해 주세요." -ForegroundColor Red
     exit 1
 }
 
@@ -33,5 +39,6 @@ Start-Job -ScriptBlock {
     }
 } | Out-Null
 
+$env:PYTHONPATH = Join-Path $PSScriptRoot "backend"
 Set-Location (Join-Path $PSScriptRoot "backend")
 & $pythonExe -m uvicorn --factory app.main:create_app --host 127.0.0.1 --port 8000
