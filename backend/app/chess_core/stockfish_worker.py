@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import atexit
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import shutil
@@ -94,6 +95,7 @@ class StockfishWorker:
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="stockfish")
         self._engine: Any | None = None
         self._error: str | None = None
+        self._closed = False
         self.binary_path: str | None = None
 
         if engine_factory is not None:
@@ -117,6 +119,8 @@ class StockfishWorker:
                     ).result()
                 except Exception as exc:
                     self._error = f"Stockfish 실행 실패 ({resolved}): {exc}"
+
+        atexit.register(self.close)
 
     @property
     def available(self) -> bool:
@@ -217,6 +221,9 @@ class StockfishWorker:
             return None
 
     def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
         if self._engine is not None:
             engine = self._engine
             self._engine = None
@@ -224,4 +231,4 @@ class StockfishWorker:
                 self._executor.submit(engine.quit).result(timeout=3.0)
             except Exception:
                 pass
-        self._executor.shutdown(wait=False)
+        self._executor.shutdown(wait=False, cancel_futures=True)

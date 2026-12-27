@@ -39,6 +39,7 @@ Start-Job -ScriptBlock {
     }
 } | Out-Null
 
+$env:PYTHONUTF8 = "1"
 $env:PYTHONPATH = Join-Path $PSScriptRoot "backend"
 Set-Location (Join-Path $PSScriptRoot "backend")
 & $pythonExe -m uvicorn --factory app.main:create_app --host 127.0.0.1 --port 8000

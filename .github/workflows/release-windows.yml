@@ -27,6 +27,7 @@ jobs:
     runs-on: windows-latest
     env:
       PYTHON_EMBED_VERSION: "3.12.10"
+      PYTHONUTF8: "1"
 
     steps:
       - name: Checkout repository
@@ -152,7 +153,7 @@ jobs:
 
           # Smoke-test the assembled portable bundle itself (relies solely on python312._pth)
           Push-Location $stage
-          & $pyExe -c "from fastapi.testclient import TestClient; from app.main import create_app; c = TestClient(create_app()); r1 = c.get('/'); r2 = c.get('/api/health'); print('HEALTH:', r2.json()); assert r1.status_code == 200 and 'AI 체스 코치' in r1.text; assert r2.status_code == 200 and r2.json()['stockfish_available'] is True; r3 = c.post('/api/analysis/position', json={'fen':'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1','moves_uci':[],'elo':1450,'skill_tier':'intermediate'}); assert r3.status_code == 200 and len(r3.json()['stockfish']['lines']) >= 1; print('PORTABLE BUNDLE SMOKE OK')"
+          & $pyExe -c "from fastapi.testclient import TestClient; from app.main import create_app; exec('''with TestClient(create_app()) as c:\n r1 = c.get('/')\n r2 = c.get('/api/health')\n print('HEALTH:', r2.json())\n assert r1.status_code == 200 and 'AI 체스 코치' in r1.text\n assert r2.status_code == 200 and r2.json()['stockfish_available'] is True\n r3 = c.post('/api/analysis/position', json={'fen':'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1','moves_uci':[],'elo':1450,'skill_tier':'intermediate'})\n assert r3.status_code == 200 and len(r3.json()['stockfish']['lines']) >= 1\n print('PORTABLE BUNDLE SMOKE OK')\n''')"
           Remove-Item -Recurse -Force -ErrorAction SilentlyContinue (Join-Path $stage "data")
           Pop-Location
 

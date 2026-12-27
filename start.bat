@@ -32,6 +32,7 @@ if not exist "backend\static\index.html" (
 echo AI 체스 코치를 시작합니다: http://127.0.0.1:8000
 powershell -NoProfile -WindowStyle Hidden -Command "for ($i=0; $i -lt 40; $i++) { try { $r = Invoke-WebRequest -UseBasicParsing http://127.0.0.1:8000/api/health -TimeoutSec 1; if ($r.StatusCode -eq 200) { Start-Process 'http://127.0.0.1:8000'; break } } catch {}; Start-Sleep -Milliseconds 300 }" &
 
+set "PYTHONUTF8=1"
 set "PYTHONPATH=%~dp0backend"
 cd /d "%~dp0backend"
 "%PYTHON_EXE%" -m uvicorn --factory app.main:create_app --host 127.0.0.1 --port 8000
