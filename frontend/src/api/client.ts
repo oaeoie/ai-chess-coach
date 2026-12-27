@@ -18,6 +18,7 @@ import type {
   RepertoireNode,
   Side,
   SkillTier,
+  UpdateStatusResponse,
 } from "../types/chess";
 
 async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
@@ -41,6 +42,11 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
 export const apiClient = {
   getHealth(): Promise<HealthResponse> {
     return requestJson<HealthResponse>("/api/health");
+  },
+
+  getUpdateStatus(force = false): Promise<UpdateStatusResponse> {
+    const qs = force ? "?force=true" : "";
+    return requestJson<UpdateStatusResponse>(`/api/update/status${qs}`);
   },
 
   getSettings(): Promise<AppSettings> {

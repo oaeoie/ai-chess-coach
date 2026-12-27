@@ -13,6 +13,15 @@ export interface HealthResponse {
   default_elo: number;
 }
 
+export interface UpdateStatusResponse {
+  current_sha?: string | null;
+  latest_sha?: string | null;
+  update_available: boolean;
+  built_at?: string | null;
+  release_url: string;
+  auto_update_enabled: boolean;
+}
+
 export interface AppSettings {
   skill_tier: SkillTier;
   user_rating: number;

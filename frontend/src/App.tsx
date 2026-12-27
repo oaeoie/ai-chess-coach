@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { BookOpen, Plus, Swords, Trash2 } from "lucide-react";
 import { apiClient } from "./api/client";
-import type { AppSettings, HealthResponse, Repertoire, Side, SkillTier } from "./types/chess";
+import type { AppSettings, HealthResponse, Repertoire, Side, SkillTier, UpdateStatusResponse } from "./types/chess";
 import { ExploreView } from "./components/ExploreView";
 import { DrillView } from "./components/DrillView";
 
@@ -14,6 +14,7 @@ const TIER_OPTIONS: Array<{ id: SkillTier; label: string; rating: number }> = [
 export function App() {
   const [tab, setTab] = useState<"explore" | "drill">("explore");
   const [health, setHealth] = useState<HealthResponse | null>(null);
+  const [updateStatus, setUpdateStatus] = useState<UpdateStatusResponse | null>(null);
   const [settings, setSettings] = useState<AppSettings>({
     skill_tier: "intermediate",
     user_rating: 1200,
@@ -54,6 +55,7 @@ export function App() {
 
   useEffect(() => {
     apiClient.getHealth().then(setHealth).catch(() => {});
+    apiClient.getUpdateStatus().then(setUpdateStatus).catch(() => {});
     apiClient.getSettings().then(syncSettings).catch(() => {});
     void loadRepertoires();
   }, [loadRepertoires, syncSettings]);
@@ -289,6 +291,18 @@ export function App() {
               >
                 Gemini {health.gemini_configured ? "ON" : "키 필요"}
               </span>
+              {updateStatus?.update_available && (
+                <a
+                  href={updateStatus.release_url}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="pill ok"
+                  style={{ textDecoration: "none", fontWeight: 600 }}
+                  title="앱을 종료한 뒤 start.bat을 다시 실행하거나 update.bat을 실행하면 자동으로 최신 버전이 적용됩니다."
+                >
+                  새 업데이트 ({updateStatus.latest_sha ?? "latest"}) · 재시작 시 자동 적용
+                </a>
+              )}
             </div>
           )}
         </div>

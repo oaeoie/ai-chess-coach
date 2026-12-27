@@ -11,10 +11,12 @@ Windows PC 로컬 환경에서 **Stockfish + Maia-2 + Gemini API**를 결합해,
 1. GitHub 저장소의 **Releases → `latest`**에서 `ai-chess-coach-windows.zip`을 내려받아 압축을 풉니다.
 2. 최초 1회 `.env.example`을 `.env`로 복사하고 [Google AI Studio](https://aistudio.google.com/apikey)에서 발급받은 `GEMINI_API_KEY`를 입력합니다.
 3. *(선택)* Maia-2 인간 예측·스파링을 쓰려면 동봉된 **`install_maia.bat`**을 한 번 더블클릭합니다.
-4. **`start.bat`**을 더블클릭하면 브라우저가 자동으로 `http://127.0.0.1:8000`으로 열립니다.
+4. **`start.bat`**을 더블클릭하면 **자동으로 최신 버전을 확인·업데이트**한 뒤 브라우저가 `http://127.0.0.1:8000`으로 열립니다.
 
-> **업데이트 시 데이터 유지:** 새 `ai-chess-coach-windows.zip`을 같은 폴더에 덮어써도 `.env`와 내 레퍼토리 DB(`data/chess_coach.db`)는 zip에 포함되지 않으므로 그대로 유지됩니다.  
-> *(Maia-2까지 아예 zip에 포함된 올인원 빌드가 필요하면 GitHub Actions → `Build & Release Windows Portable App` → `Run workflow`에서 `include_maia: true`를 선택해 실행할 수 있습니다.)*
+> **자동 업데이트 안내:**
+> - 앞으로는 새 zip을 직접 받을 필요 없이 `start.bat` 실행 시 자동으로 업데이트됩니다. (수동 강제 업데이트는 `update.bat` 더블클릭, 자동 확인 끄기는 `.env`에 `AUTO_UPDATE=false`)
+> - 업데이트 시 **`.env`**, **내 레퍼토리 DB(`data/chess_coach.db`)**, 그리고 의존성이 바뀌지 않은 경우 **설치된 Maia-2 런타임**까지 모두 그대로 유지됩니다.
+> - *(Maia-2까지 아예 zip에 포함된 올인원 빌드가 필요하면 GitHub Actions → `Build & Release Windows Portable App` → `Run workflow`에서 `include_maia: true`를 선택해 실행할 수 있습니다.)*
 
 ---
 

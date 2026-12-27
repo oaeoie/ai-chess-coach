@@ -19,6 +19,7 @@ class Settings:
     maia_default_elo: int
     lichess_stats_enabled: bool
     project_root: Path = PROJECT_ROOT
+    auto_update_enabled: bool = True
 
 
 def _parse_bool(value: str | None, default: bool) -> bool:
@@ -61,4 +62,5 @@ def load_settings(env_file: Path | None = None) -> Settings:
         maia_default_elo=maia_default_elo,
         lichess_stats_enabled=_parse_bool(os.getenv("LICHESS_STATS_ENABLED"), True),
         project_root=PROJECT_ROOT,
+        auto_update_enabled=_parse_bool(os.getenv("AUTO_UPDATE"), True),
     )

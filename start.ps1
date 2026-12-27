@@ -1,5 +1,21 @@
+﻿param(
+    [switch]$SkipUpdate
+)
+
 $ErrorActionPreference = "Stop"
 Set-Location $PSScriptRoot
+
+if (-not $SkipUpdate) {
+    $updater = Join-Path $PSScriptRoot "updater.ps1"
+    if (Test-Path $updater) {
+        & powershell -NoProfile -ExecutionPolicy Bypass -File $updater -Auto
+        if ($LASTEXITCODE -eq 10) {
+            Write-Host "[업데이트] 새 버전으로 앱을 시작합니다..." -ForegroundColor Green
+            & (Join-Path $PSScriptRoot "start.ps1") -SkipUpdate
+            exit $LASTEXITCODE
+        }
+    }
+}
 
 if (-not (Test-Path ".env")) {
     Copy-Item ".env.example" ".env"

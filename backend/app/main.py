@@ -25,6 +25,7 @@ from app.coach.gemini_provider import GeminiProvider, LLMProvider
 from app.config import Settings, load_settings
 from app.db.database import get_app_settings, init_db, update_app_settings
 from app.db.repertoire_repo import RepertoireRepository
+from app.update_checker import UpdateChecker, UpdateStatusResponse
 
 
 def create_app(
@@ -88,6 +89,10 @@ def create_app(
         maia=maia_worker,
         provider=provider,
     )
+    app.state.update_checker = UpdateChecker(
+        project_root=cfg.project_root,
+        auto_update_enabled=cfg.auto_update_enabled,
+    )
 
     @app.get("/api/health", response_model=HealthResponse)
     def api_health(request: Request) -> HealthResponse:
@@ -103,6 +108,10 @@ def create_app(
             gemini_model=request.app.state.settings.gemini_model,
             default_elo=request.app.state.settings.maia_default_elo,
         )
+
+    @app.get("/api/update/status", response_model=UpdateStatusResponse)
+    def api_update_status(request: Request, force: bool = False) -> UpdateStatusResponse:
+        return request.app.state.update_checker.check(force=force)
 
     @app.get("/api/settings", response_model=AppSettingsResponse)
     def api_get_settings(request: Request) -> AppSettingsResponse:

@@ -134,8 +134,27 @@ jobs:
           Copy-Item -Path ".env.example" -Destination (Join-Path $stage ".env.example") -Force
           Copy-Item -Path "start.bat" -Destination (Join-Path $stage "start.bat") -Force
           Copy-Item -Path "start.ps1" -Destination (Join-Path $stage "start.ps1") -Force
+          Copy-Item -Path "updater.ps1" -Destination (Join-Path $stage "updater.ps1") -Force
+          Copy-Item -Path "update.bat" -Destination (Join-Path $stage "update.bat") -Force
           Copy-Item -Path "install_maia.bat" -Destination (Join-Path $stage "install_maia.bat") -Force
           Copy-Item -Path "README.md" -Destination (Join-Path $stage "README.md") -Force
+
+          # Write VERSION.json metadata for zero-config auto-update
+          $depsHash = (Get-FileHash -Path "backend\pyproject.toml" -Algorithm SHA256).Hash.ToLowerInvariant()
+          $shortSha = "${{ github.sha }}".Substring(0, 7)
+          $versionObj = [ordered]@{
+            commit      = "${{ github.sha }}"
+            short_sha   = $shortSha
+            built_at    = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+            deps_hash   = $depsHash
+            repo        = "${{ github.repository }}"
+            release_tag = "latest"
+            asset_name  = "ai-chess-coach-windows.zip"
+          }
+          $versionJson = $versionObj | ConvertTo-Json -Depth 4
+          $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+          [System.IO.File]::WriteAllText((Join-Path $stage "VERSION.json"), $versionJson + "`n", $utf8NoBom)
+          [System.IO.File]::WriteAllText((Join-Path $PWD "dist\version.json"), $versionJson + "`n", $utf8NoBom)
 
           # Clean any stray pycache directories
           Get-ChildItem -Path $stage -Recurse -Directory -Filter "__pycache__" | Remove-Item -Recurse -Force
@@ -146,6 +165,9 @@ jobs:
           $stage = Join-Path $PWD "dist\ai-chess-coach"
           $pyExe = Join-Path $stage "runtime\python\python.exe"
 
+          # Verify PowerShell 5.1 syntax & UTF-8 BOM on start.ps1 and updater.ps1
+          powershell -NoProfile -Command "foreach (`$f in @('$stage\start.ps1', '$stage\updater.ps1')) { `$tokens = `$null; `$errs = `$null; [System.Management.Automation.Language.Parser]::ParseFile(`$f, [ref]`$tokens, [ref]`$errs) | Out-Null; if (`$errs.Count -gt 0) { throw (`$errs | Out-String) }; Write-Host 'PS5.1 PARSE OK:' `$f }"
+
           # Run full pytest suite using temporary test deps (python312._pth ignores PYTHONPATH, so inject via sys.path)
           $testDeps = Join-Path $env:RUNNER_TEMP "test-site"
           & $pyExe -m pip install --no-cache-dir --no-build-isolation --target $testDeps pytest pytest-asyncio
@@ -153,7 +175,7 @@ jobs:
 
           # Smoke-test the assembled portable bundle itself (relies solely on python312._pth)
           Push-Location $stage
-          & $pyExe -c "from fastapi.testclient import TestClient; from app.main import create_app; exec('''with TestClient(create_app()) as c:\n r1 = c.get('/')\n r2 = c.get('/api/health')\n print('HEALTH:', r2.json())\n assert r1.status_code == 200 and 'AI 체스 코치' in r1.text\n assert r2.status_code == 200 and r2.json()['stockfish_available'] is True\n r3 = c.post('/api/analysis/position', json={'fen':'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1','moves_uci':[],'elo':1450,'skill_tier':'intermediate'})\n assert r3.status_code == 200 and len(r3.json()['stockfish']['lines']) >= 1\n print('PORTABLE BUNDLE SMOKE OK')\n''')"
+          & $pyExe -c "from fastapi.testclient import TestClient; from app.main import create_app; exec('''with TestClient(create_app()) as c:\n r1 = c.get('/')\n r2 = c.get('/api/health')\n r4 = c.get('/api/update/status')\n print('HEALTH:', r2.json())\n print('UPDATE:', r4.json())\n assert r1.status_code == 200 and 'AI 체스 코치' in r1.text\n assert r2.status_code == 200 and r2.json()['stockfish_available'] is True\n assert r4.status_code == 200 and r4.json()['current_sha'] is not None\n r3 = c.post('/api/analysis/position', json={'fen':'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1','moves_uci':[],'elo':1450,'skill_tier':'intermediate'})\n assert r3.status_code == 200 and len(r3.json()['stockfish']['lines']) >= 1\n print('PORTABLE BUNDLE SMOKE OK')\n''')"
           Remove-Item -Recurse -Force -ErrorAction SilentlyContinue (Join-Path $stage "data")
           Pop-Location
 
@@ -174,6 +196,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           $shortSha = "${{ github.sha }}".Substring(0, 7)
+          $versionPath = Join-Path $PWD "dist\version.json"
           $notes = @(
             "## AI 체스 코치 Windows 포터블 패키지 ($shortSha)",
             "",
@@ -183,14 +206,15 @@ jobs:
             "- 포터블 Python $($env:PYTHON_EMBED_VERSION) 런타임 + 백엔드 패키지 전체",
             "- 빌드된 React 웹 UI (backend/static)",
             "- 공식 Windows Stockfish (bin/stockfish.exe)",
+            "- 시작 시 자동 업데이터 (updater.ps1 / update.bat)",
             "- Maia-2 원클릭 설치 스크립트 (install_maia.bat)",
             "",
             "### 사용 방법",
             "1. 아래 $($env:ZIP_NAME)을 내려받아 원하는 폴더에 압축을 풉니다.",
             "2. 최초 1회 .env.example을 .env로 복사하고 GEMINI_API_KEY를 입력합니다.",
             "3. (선택) Maia-2 인간 예측·스파링을 쓰려면 install_maia.bat을 한 번 실행합니다.",
-            "4. start.bat을 더블클릭하면 브라우저가 자동으로 열립니다.",
-            "5. 추후 업데이트 시 새 zip을 같은 폴더에 덮어써도 .env와 내 레퍼토리 DB(data/chess_coach.db)는 그대로 유지됩니다."
+            "4. start.bat을 더블클릭하면 최신 버전을 자동 확인·적용한 뒤 브라우저가 자동으로 열립니다.",
+            "5. 자동 업데이트 시 .env, 내 레퍼토리 DB(data/chess_coach.db), 설치된 Maia-2 런타임은 그대로 유지됩니다."
           ) -join "`n"
 
           $notesFile = Join-Path $env:RUNNER_TEMP "release-notes.md"
@@ -201,9 +225,14 @@ jobs:
           $releaseExists = ($LASTEXITCODE -eq 0)
           $ErrorActionPreference = "Stop"
 
+          $uploadAssets = @("$($env:ZIP_PATH)")
+          if ("${{ inputs.include_maia }}" -ne "true") {
+            $uploadAssets += "$versionPath"
+          }
+
           if ($releaseExists) {
             gh release edit latest --target main --title "AI Chess Coach Windows (latest - $shortSha)" --notes-file $notesFile
-            gh release upload latest "$($env:ZIP_PATH)" --clobber
+            gh release upload latest @uploadAssets --clobber
           } else {
-            gh release create latest "$($env:ZIP_PATH)" --target main --title "AI Chess Coach Windows (latest - $shortSha)" --notes-file $notesFile
+            gh release create latest @uploadAssets --target main --title "AI Chess Coach Windows (latest - $shortSha)" --notes-file $notesFile
           }

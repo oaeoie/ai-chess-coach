@@ -30,6 +30,9 @@ if errorlevel 1 (
     exit /b 1
 )
 
+if not exist "data" mkdir "data"
+echo installed> "data\.maia_installed"
+
 echo.
 echo [완료] Maia-2 설치가 끝났습니다! 이제 start.bat을 실행해 주세요.
 pause
