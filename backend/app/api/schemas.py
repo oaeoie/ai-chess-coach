@@ -83,6 +83,22 @@ class CreateRepertoireRequest(BaseModel):
     side: Literal["white", "black"]
 
 
+class CreateChapterRequest(BaseModel):
+    title: str = Field(min_length=1, max_length=140)
+    subtitle: str = ""
+    theme: str = ""
+
+
+class UpdateChapterRequest(BaseModel):
+    title: str | None = Field(default=None, min_length=1, max_length=140)
+    subtitle: str | None = None
+    theme: str | None = None
+
+
+class ReorderChapterRequest(BaseModel):
+    new_order: int = Field(ge=0)
+
+
 class SaveLineRequest(BaseModel):
     moves_uci: list[str] = Field(min_length=1)
     comment_title: str = ""
@@ -90,6 +106,7 @@ class SaveLineRequest(BaseModel):
     arrows: list[dict[str, Any]] | None = None
     highlights: list[str] | None = None
     start_fen: str | None = None
+    chapter_id: int | None = None
 
 
 class UpdateNodeRequest(BaseModel):
@@ -105,13 +122,43 @@ class ReorderNodeRequest(BaseModel):
 
 class ImportPgnRequest(BaseModel):
     pgn: str
+    chapter_id: int | None = None
 
 
 class DrillNextRequest(BaseModel):
     repertoire_id: int | None = None
+    chapter_id: int | None = None
 
 
 class DrillAttemptRequest(BaseModel):
     node_id: int
     attempted_move_uci: str
     assisted: bool = False
+
+
+class ArchitectChatRequest(BaseModel):
+    message: str = Field(min_length=1, max_length=2000)
+    side: Literal["white", "black"] = "white"
+    repertoire_id: int | None = None
+    history: list[dict[str, str]] = Field(default_factory=list)
+    user_rating: int = Field(default=1200, ge=600, le=2200)
+    skill_tier: SkillTier = "intermediate"
+    maia_elo: int = Field(default=1450, ge=1100, le=1900)
+
+
+class GenerateChapterSpec(BaseModel):
+    title: str = Field(min_length=1, max_length=140)
+    subtitle: str = ""
+    theme: str = ""
+    seed_moves_san: list[str] = Field(min_length=1)
+    target_plies: int = Field(default=10, ge=4, le=16)
+
+
+class GenerateChaptersRequest(BaseModel):
+    repertoire_id: int | None = None
+    repertoire_name: str | None = Field(default=None, max_length=120)
+    side: Literal["white", "black"] = "white"
+    elo: int = Field(default=1450, ge=1100, le=1900)
+    user_rating: int = Field(default=1200, ge=600, le=2200)
+    skill_tier: SkillTier = "intermediate"
+    chapters: list[GenerateChapterSpec] = Field(min_length=1, max_length=8)

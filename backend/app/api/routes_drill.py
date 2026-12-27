@@ -11,7 +11,10 @@ router = APIRouter(prefix="/api/drill", tags=["drill"])
 
 @router.post("/next", response_model=DrillSessionLine | None)
 def api_drill_next(payload: DrillNextRequest, request: Request) -> DrillSessionLine | None:
-    return request.app.state.drill_scheduler.select_next_line(repertoire_id=payload.repertoire_id)
+    return request.app.state.drill_scheduler.select_next_line(
+        repertoire_id=payload.repertoire_id,
+        chapter_id=payload.chapter_id,
+    )
 
 
 @router.post("/attempt", response_model=AttemptResult)

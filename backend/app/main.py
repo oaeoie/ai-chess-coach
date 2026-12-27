@@ -10,6 +10,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 from app.api.routes_analysis import router as analysis_router
+from app.api.routes_architect import router as architect_router
 from app.api.routes_coach import router as coach_router
 from app.api.routes_drill import router as drill_router
 from app.api.routes_repertoire import router as repertoire_router
@@ -18,6 +19,7 @@ from app.chess_core.analysis_service import AnalysisService
 from app.chess_core.drill_scheduler import DrillScheduler
 from app.chess_core.maia_worker import MaiaWorker
 from app.chess_core.stockfish_worker import StockfishWorker
+from app.coach.architect_service import ArchitectService
 from app.coach.coach_service import CoachService
 from app.coach.gemini_provider import GeminiProvider, LLMProvider
 from app.config import Settings, load_settings
@@ -53,7 +55,7 @@ def create_app(
         if owns_stockfish:
             sf_worker.close()
 
-    app = FastAPI(title="AI Chess Coach", version="0.1.0", lifespan=lifespan)
+    app = FastAPI(title="AI Chess Coach", version="0.2.0", lifespan=lifespan)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=["http://127.0.0.1:5173", "http://localhost:5173", "http://127.0.0.1:8000", "http://localhost:8000"],
@@ -68,6 +70,7 @@ def create_app(
         maia=maia_worker,
         lichess_enabled=cfg.lichess_stats_enabled,
     )
+    repertoire_repo = RepertoireRepository(cfg.db_path)
     app.state.settings = cfg
     app.state.stockfish = sf_worker
     app.state.maia = maia_worker
@@ -77,8 +80,14 @@ def create_app(
         stockfish=sf_worker,
         provider=provider,
     )
-    app.state.repertoire_repo = RepertoireRepository(cfg.db_path)
+    app.state.repertoire_repo = repertoire_repo
     app.state.drill_scheduler = DrillScheduler(cfg.db_path)
+    app.state.architect_service = ArchitectService(
+        repo=repertoire_repo,
+        stockfish=sf_worker,
+        maia=maia_worker,
+        provider=provider,
+    )
 
     @app.get("/api/health", response_model=HealthResponse)
     def api_health(request: Request) -> HealthResponse:
@@ -112,6 +121,7 @@ def create_app(
 
     app.include_router(analysis_router)
     app.include_router(coach_router)
+    app.include_router(architect_router)
     app.include_router(repertoire_router)
     app.include_router(drill_router)
 

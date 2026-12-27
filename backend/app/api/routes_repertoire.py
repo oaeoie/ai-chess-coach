@@ -1,15 +1,18 @@
 from __future__ import annotations
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Query, Request
 
 from app.api.schemas import (
+    CreateChapterRequest,
     CreateRepertoireRequest,
     ImportPgnRequest,
+    ReorderChapterRequest,
     ReorderNodeRequest,
     SaveLineRequest,
+    UpdateChapterRequest,
     UpdateNodeRequest,
 )
-from app.db.repertoire_repo import Repertoire, RepertoireNode
+from app.db.repertoire_repo import Repertoire, RepertoireChapter, RepertoireNode
 
 
 router = APIRouter(prefix="/api/repertoires", tags=["repertoires"])
@@ -36,12 +39,81 @@ def api_delete_repertoire(repertoire_id: int, request: Request) -> dict[str, boo
     return {"deleted": True}
 
 
-@router.get("/{repertoire_id}/tree", response_model=list[RepertoireNode])
-def api_get_repertoire_tree(repertoire_id: int, request: Request) -> list[RepertoireNode]:
+@router.get("/{repertoire_id}/chapters", response_model=list[RepertoireChapter])
+def api_list_chapters(repertoire_id: int, request: Request) -> list[RepertoireChapter]:
     repo = request.app.state.repertoire_repo
     if repo.get_repertoire(repertoire_id) is None:
         raise HTTPException(status_code=404, detail="레퍼토리를 찾을 수 없습니다.")
-    return repo.get_tree(repertoire_id)
+    return repo.list_chapters(repertoire_id)
+
+
+@router.post("/{repertoire_id}/chapters", response_model=RepertoireChapter)
+def api_create_chapter(
+    repertoire_id: int,
+    payload: CreateChapterRequest,
+    request: Request,
+) -> RepertoireChapter:
+    try:
+        return request.app.state.repertoire_repo.create_chapter(
+            repertoire_id=repertoire_id,
+            title=payload.title,
+            subtitle=payload.subtitle,
+            theme=payload.theme,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.patch("/chapters/{chapter_id}", response_model=RepertoireChapter)
+def api_update_chapter(
+    chapter_id: int,
+    payload: UpdateChapterRequest,
+    request: Request,
+) -> RepertoireChapter:
+    try:
+        return request.app.state.repertoire_repo.update_chapter(
+            chapter_id=chapter_id,
+            title=payload.title,
+            subtitle=payload.subtitle,
+            theme=payload.theme,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@router.post("/chapters/{chapter_id}/reorder", response_model=list[RepertoireChapter])
+def api_reorder_chapter(
+    chapter_id: int,
+    payload: ReorderChapterRequest,
+    request: Request,
+) -> list[RepertoireChapter]:
+    try:
+        return request.app.state.repertoire_repo.reorder_chapter(chapter_id, payload.new_order)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@router.delete("/chapters/{chapter_id}")
+def api_delete_chapter(chapter_id: int, request: Request) -> dict[str, bool]:
+    deleted = request.app.state.repertoire_repo.delete_chapter(chapter_id)
+    if not deleted:
+        raise HTTPException(status_code=404, detail="챕터를 찾을 수 없습니다.")
+    return {"deleted": True}
+
+
+@router.get("/{repertoire_id}/tree", response_model=list[RepertoireNode])
+def api_get_repertoire_tree(
+    repertoire_id: int,
+    request: Request,
+    chapter_id: int | None = Query(default=None),
+) -> list[RepertoireNode]:
+    repo = request.app.state.repertoire_repo
+    if repo.get_repertoire(repertoire_id) is None:
+        raise HTTPException(status_code=404, detail="레퍼토리를 찾을 수 없습니다.")
+    try:
+        return repo.get_tree(repertoire_id, chapter_id=chapter_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
 @router.post("/{repertoire_id}/save-line", response_model=RepertoireNode)
@@ -55,6 +127,7 @@ def api_save_line(repertoire_id: int, payload: SaveLineRequest, request: Request
             arrows=payload.arrows,
             highlights=payload.highlights,
             start_fen=payload.start_fen,
+            chapter_id=payload.chapter_id,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -91,9 +164,13 @@ def api_delete_node(node_id: int, request: Request) -> dict[str, bool]:
 
 
 @router.get("/{repertoire_id}/export-pgn")
-def api_export_pgn(repertoire_id: int, request: Request) -> dict[str, str]:
+def api_export_pgn(
+    repertoire_id: int,
+    request: Request,
+    chapter_id: int | None = Query(default=None),
+) -> dict[str, str]:
     try:
-        pgn = request.app.state.repertoire_repo.export_pgn(repertoire_id)
+        pgn = request.app.state.repertoire_repo.export_pgn(repertoire_id, chapter_id=chapter_id)
         return {"pgn": pgn}
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
@@ -102,7 +179,11 @@ def api_export_pgn(repertoire_id: int, request: Request) -> dict[str, str]:
 @router.post("/{repertoire_id}/import-pgn")
 def api_import_pgn(repertoire_id: int, payload: ImportPgnRequest, request: Request) -> dict[str, int]:
     try:
-        added = request.app.state.repertoire_repo.import_pgn(repertoire_id, payload.pgn)
+        added = request.app.state.repertoire_repo.import_pgn(
+            repertoire_id,
+            payload.pgn,
+            chapter_id=payload.chapter_id,
+        )
         return {"added_nodes": added}
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
