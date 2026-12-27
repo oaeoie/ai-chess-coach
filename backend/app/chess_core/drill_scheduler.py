@@ -28,6 +28,8 @@ class DrillStep(BaseModel):
 class DrillSessionLine(BaseModel):
     repertoire_id: int
     repertoire_name: str
+    chapter_id: int | None = None
+    chapter_title: str = ""
     side: Literal["white", "black"]
     line_node_ids: list[int]
     moves_uci: list[str]
@@ -125,23 +127,43 @@ class DrillScheduler:
     def select_next_line(
         self,
         repertoire_id: int | None = None,
+        chapter_id: int | None = None,
         now: datetime | None = None,
     ) -> DrillSessionLine | None:
         ref_now = now or datetime.now(timezone.utc)
-        repertoires = (
-            [r for r in [self.repo.get_repertoire(repertoire_id)] if r is not None]
-            if repertoire_id is not None
-            else self.repo.list_repertoires()
-        )
-        if not repertoires:
+        target_pairs: list[tuple[Any, Any]] = []
+
+        if chapter_id is not None:
+            chapter = self.repo.get_chapter(chapter_id, now=ref_now)
+            if chapter is None:
+                return None
+            if repertoire_id is not None and chapter.repertoire_id != repertoire_id:
+                return None
+            rep = self.repo.get_repertoire(chapter.repertoire_id)
+            if rep is None:
+                return None
+            target_pairs.append((rep, chapter))
+        else:
+            repertoires = (
+                [r for r in [self.repo.get_repertoire(repertoire_id)] if r is not None]
+                if repertoire_id is not None
+                else self.repo.list_repertoires()
+            )
+            if not repertoires:
+                return None
+            for rep in repertoires:
+                for ch in self.repo.list_chapters(rep.id, now=ref_now):
+                    target_pairs.append((rep, ch))
+
+        if not target_pairs:
             return None
 
         best_score: tuple[int, int, float, int] | None = None
         best_session: DrillSessionLine | None = None
         total_due_nodes = 0
 
-        for rep in repertoires:
-            roots = self.repo.get_tree(rep.id)
+        for rep, ch in target_pairs:
+            roots = self.repo.get_tree(rep.id, chapter_id=ch.id)
             if not roots:
                 continue
             sibs = _siblings_map(roots)
@@ -168,6 +190,8 @@ class DrillScheduler:
                     best_session = DrillSessionLine(
                         repertoire_id=rep.id,
                         repertoire_name=rep.name,
+                        chapter_id=ch.id,
+                        chapter_title=ch.title,
                         side=rep.side,
                         line_node_ids=[n.id for n in path],
                         moves_uci=[n.move_uci for n in path],
@@ -280,18 +304,18 @@ class DrillScheduler:
                     next_due_at=next_due,
                 )
 
-            # Check whether attempted move matches another saved user move under the same parent
+            # Check whether attempted move matches another saved user move under the same parent in this chapter
             parent_id = row["parent_id"]
-            rep_id = int(row["repertoire_id"])
+            ch_id = int(row["chapter_id"])
             if parent_id is None:
                 alt = conn.execute(
-                    "SELECT * FROM repertoire_nodes WHERE repertoire_id = ? AND parent_id IS NULL AND LOWER(move_uci) = ?",
-                    (rep_id, attempt_norm),
+                    "SELECT * FROM repertoire_nodes WHERE chapter_id = ? AND parent_id IS NULL AND LOWER(move_uci) = ?",
+                    (ch_id, attempt_norm),
                 ).fetchone()
             else:
                 alt = conn.execute(
-                    "SELECT * FROM repertoire_nodes WHERE repertoire_id = ? AND parent_id = ? AND LOWER(move_uci) = ?",
-                    (rep_id, parent_id, attempt_norm),
+                    "SELECT * FROM repertoire_nodes WHERE chapter_id = ? AND parent_id = ? AND LOWER(move_uci) = ?",
+                    (ch_id, parent_id, attempt_norm),
                 ).fetchone()
 
             if alt is not None:
