@@ -30,8 +30,8 @@ function findActiveNode(roots: RepertoireNode[], pathUci: string[]): RepertoireN
 
 function moveLabel(ply: number, san: string, forceBlackNumber: boolean): string {
   const num = Math.ceil(ply / 2);
-  if (ply % 2 === 1) return `${num}.${san}`;
-  return forceBlackNumber ? `${num}...${san}` : san;
+  if (ply % 2 === 1) return `${num}. ${san}`;
+  return forceBlackNumber ? `${num}... ${san}` : san;
 }
 
 interface SequenceRendererProps {
@@ -89,7 +89,7 @@ function SequenceRenderer({
             >
               {moveLabel(step.main.ply, step.main.move_san, needBlackNum)}
               {hasNote && <span className="note-dot" aria-hidden="true" />}
-            </button>
+            </button>{" "}
             {step.variations.length > 0 && (
               <span className="book-variations">
                 {step.variations.map((v) => (
@@ -102,7 +102,7 @@ function SequenceRenderer({
                       isVariation={true}
                       onSelectPath={onSelectPath}
                     />
-                    )
+                    ){" "}
                   </span>
                 ))}
               </span>

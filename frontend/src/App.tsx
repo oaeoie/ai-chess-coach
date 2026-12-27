@@ -194,6 +194,7 @@ export function App() {
               onChange={(e) => {
                 setActiveRepId(e.target.value ? Number(e.target.value) : null);
                 setDrillChapterId(null);
+                e.currentTarget.blur();
               }}
             >
               {repertoires.length === 0 ? (

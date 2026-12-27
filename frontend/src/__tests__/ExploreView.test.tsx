@@ -22,6 +22,13 @@ vi.mock("react-chessboard", () => ({
       </button>
       <button
         type="button"
+        data-testid="drop-c7c5"
+        onClick={() => props.onPieceDrop?.("c7", "c5", "bP")}
+      >
+        Play c5
+      </button>
+      <button
+        type="button"
         data-testid="drop-illegal"
         onClick={() => props.onPieceDrop?.("e2", "e5", "wP")}
       >
@@ -247,5 +254,247 @@ describe("ExploreView", () => {
       expect(archInput.value).toContain("이탈리안 백");
       expect(document.activeElement).toBe(archInput);
     });
+  });
+
+  it("preserves full mainline continuation when clicking an earlier move and enters sidelines via click or board move", async () => {
+    const sampleChapter = {
+      id: 10,
+      repertoire_id: 1,
+      title: "카탈란 핵심",
+      subtitle: "",
+      theme: "catalan",
+      sort_order: 0,
+      node_count: 6,
+      due_count: 3,
+      created_at: "",
+      updated_at: "",
+    };
+    // Tree: 1. d4 Nf6 2. c4 e6 3. g3 (and sideline 2... c5 3. d5)
+    const tree = [
+      {
+        id: 1,
+        repertoire_id: 1,
+        chapter_id: 10,
+        parent_id: null,
+        ply: 1,
+        move_san: "d4",
+        move_uci: "d2d4",
+        fen: "rnbqkbnr/pppppppp/8/8/3P4/8/PPP1PPPP/RNBQKBNR b KQkq - 0 1",
+        normalized_fen: "rnbqkbnr/pppppppp/8/8/3P4/8/PPP1PPPP/RNBQKBNR b KQkq -",
+        priority: 0,
+        comment_title: "퀸즈 폰",
+        comment_body: "",
+        arrows: [],
+        highlights: [],
+        sm2_ease: 2.5,
+        sm2_interval_days: 0,
+        sm2_reps: 0,
+        sm2_lapses: 0,
+        transposition_node_ids: [],
+        children: [
+          {
+            id: 2,
+            repertoire_id: 1,
+            chapter_id: 10,
+            parent_id: 1,
+            ply: 2,
+            move_san: "Nf6",
+            move_uci: "g8f6",
+            fen: "rnbqkb1r/pppppppp/5n2/8/3P4/8/PPP1PPPP/RNBQKBNR w KQkq - 1 2",
+            normalized_fen: "rnbqkb1r/pppppppp/5n2/8/3P4/8/PPP1PPPP/RNBQKBNR w KQkq -",
+            priority: 0,
+            comment_title: "",
+            comment_body: "",
+            arrows: [],
+            highlights: [],
+            sm2_ease: 2.5,
+            sm2_interval_days: 0,
+            sm2_reps: 0,
+            sm2_lapses: 0,
+            transposition_node_ids: [],
+            children: [
+              {
+                id: 3,
+                repertoire_id: 1,
+                chapter_id: 10,
+                parent_id: 2,
+                ply: 3,
+                move_san: "c4",
+                move_uci: "c2c4",
+                fen: "rnbqkb1r/pppppppp/5n2/8/2PP4/8/PP2PPPP/RNBQKBNR b KQkq - 0 2",
+                normalized_fen: "rnbqkb1r/pppppppp/5n2/8/2PP4/8/PP2PPPP/RNBQKBNR b KQkq -",
+                priority: 0,
+                comment_title: "중앙 확장",
+                comment_body: "",
+                arrows: [],
+                highlights: [],
+                sm2_ease: 2.5,
+                sm2_interval_days: 0,
+                sm2_reps: 0,
+                sm2_lapses: 0,
+                transposition_node_ids: [],
+                children: [
+                  {
+                    id: 4,
+                    repertoire_id: 1,
+                    chapter_id: 10,
+                    parent_id: 3,
+                    ply: 4,
+                    move_san: "e6",
+                    move_uci: "e7e6",
+                    fen: "rnbqkb1r/pppp1ppp/4pn2/8/2PP4/8/PP2PPPP/RNBQKBNR w KQkq - 0 3",
+                    normalized_fen: "rnbqkb1r/pppp1ppp/4pn2/8/2PP4/8/PP2PPPP/RNBQKBNR w KQkq -",
+                    priority: 0,
+                    comment_title: "",
+                    comment_body: "",
+                    arrows: [],
+                    highlights: [],
+                    sm2_ease: 2.5,
+                    sm2_interval_days: 0,
+                    sm2_reps: 0,
+                    sm2_lapses: 0,
+                    transposition_node_ids: [],
+                    children: [
+                      {
+                        id: 5,
+                        repertoire_id: 1,
+                        chapter_id: 10,
+                        parent_id: 4,
+                        ply: 5,
+                        move_san: "g3",
+                        move_uci: "g2g3",
+                        fen: "rnbqkb1r/pppp1ppp/4pn2/8/2PP4/6P1/PP2PP1P/RNBQKBNR b KQkq - 0 3",
+                        normalized_fen: "rnbqkb1r/pppp1ppp/4pn2/8/2PP4/6P1/PP2PP1P/RNBQKBNR b KQkq -",
+                        priority: 0,
+                        comment_title: "카탈란 피앙케토",
+                        comment_body: "",
+                        arrows: [],
+                        highlights: [],
+                        sm2_ease: 2.5,
+                        sm2_interval_days: 0,
+                        sm2_reps: 0,
+                        sm2_lapses: 0,
+                        transposition_node_ids: [],
+                        children: [],
+                      },
+                    ],
+                  },
+                  {
+                    id: 6,
+                    repertoire_id: 1,
+                    chapter_id: 10,
+                    parent_id: 3,
+                    ply: 4,
+                    move_san: "c5",
+                    move_uci: "c7c5",
+                    fen: "rnbqkb1r/pp1ppppp/5n2/2p5/2PP4/8/PP2PPPP/RNBQKBNR w KQkq - 0 3",
+                    normalized_fen: "rnbqkb1r/pp1ppppp/5n2/2p5/2PP4/8/PP2PPPP/RNBQKBNR w KQkq -",
+                    priority: 1,
+                    comment_title: "베노니 반격",
+                    comment_body: "",
+                    arrows: [],
+                    highlights: [],
+                    sm2_ease: 2.5,
+                    sm2_interval_days: 0,
+                    sm2_reps: 0,
+                    sm2_lapses: 0,
+                    transposition_node_ids: [],
+                    children: [
+                      {
+                        id: 7,
+                        repertoire_id: 1,
+                        chapter_id: 10,
+                        parent_id: 6,
+                        ply: 5,
+                        move_san: "d5",
+                        move_uci: "d4d5",
+                        fen: "rnbqkb1r/pp1ppppp/5n2/2pP4/2P5/8/PP2PPPP/RNBQKBNR b KQkq - 0 3",
+                        normalized_fen: "rnbqkb1r/pp1ppppp/5n2/2pP4/2P5/8/PP2PPPP/RNBQKBNR b KQkq -",
+                        priority: 0,
+                        comment_title: "공간 확보",
+                        comment_body: "",
+                        arrows: [],
+                        highlights: [],
+                        sm2_ease: 2.5,
+                        sm2_interval_days: 0,
+                        sm2_reps: 0,
+                        sm2_lapses: 0,
+                        transposition_node_ids: [],
+                        children: [],
+                      },
+                    ],
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+    ];
+
+    vi.spyOn(apiClient, "listChapters").mockResolvedValue([sampleChapter]);
+    vi.spyOn(apiClient, "getRepertoireTree").mockResolvedValue(tree);
+
+    render(
+      <ExploreView
+        repertoires={sampleRepertoires}
+        activeRepertoireId={1}
+        userRating={1200}
+        skillTier="intermediate"
+        maiaElo={1450}
+        onRepertoireChanged={vi.fn()}
+      />,
+    );
+
+    // Wait for chapter tree to load -> click 2. c4
+    const c4Btn = await screen.findByRole("button", { name: /2\.\s*c4/i });
+    fireEvent.click(c4Btn);
+    expect(screen.getByTestId("mock-chessboard").getAttribute("data-fen")).toBe(
+      "rnbqkb1r/pppppppp/5n2/8/2PP4/8/PP2PPPP/RNBQKBNR b KQkq - 0 2",
+    );
+
+    // Next button & ArrowRight MUST step forward to 2...e6 and 3.g3 (NOT stop at 2.c4!)
+    const nextBtn = screen.getByRole("button", { name: "다음 수" });
+    expect(nextBtn).not.toBeDisabled();
+    fireEvent.keyDown(window, { key: "ArrowRight" });
+    expect(screen.getByTestId("mock-chessboard").getAttribute("data-fen")).toBe(
+      "rnbqkb1r/pppp1ppp/4pn2/8/2PP4/8/PP2PPPP/RNBQKBNR w KQkq - 0 3",
+    );
+    fireEvent.keyDown(window, { key: "ArrowRight" });
+    expect(screen.getByTestId("mock-chessboard").getAttribute("data-fen")).toBe(
+      "rnbqkb1r/pppp1ppp/4pn2/8/2PP4/6P1/PP2PP1P/RNBQKBNR b KQkq - 0 3",
+    );
+
+    // Clicking sideline 2... c5 enters the sideline, and ArrowRight steps into 3. d5
+    const c5Btn = screen.getByRole("button", { name: /2\.\.\.\s*c5/i });
+    fireEvent.click(c5Btn);
+    expect(screen.getByTestId("mock-chessboard").getAttribute("data-fen")).toBe(
+      "rnbqkb1r/pp1ppppp/5n2/2p5/2PP4/8/PP2PPPP/RNBQKBNR w KQkq - 0 3",
+    );
+    fireEvent.keyDown(window, { key: "ArrowRight" });
+    expect(screen.getByTestId("mock-chessboard").getAttribute("data-fen")).toBe(
+      "rnbqkb1r/pp1ppppp/5n2/2pP4/2P5/8/PP2PPPP/RNBQKBNR b KQkq - 0 3",
+    );
+
+    // Clicking "처음으로" goes to start WITHOUT wiping the line, so ArrowRight steps to 1. d4
+    fireEvent.click(screen.getByRole("button", { name: "처음으로" }));
+    expect(screen.getByTestId("mock-chessboard").getAttribute("data-fen")).toBe(
+      "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+    );
+    fireEvent.keyDown(window, { key: "ArrowRight" });
+    expect(screen.getByTestId("mock-chessboard").getAttribute("data-fen")).toBe(
+      "rnbqkbnr/pppppppp/8/8/3P4/8/PPP1PPPP/RNBQKBNR b KQkq - 0 1",
+    );
+
+    // Dragging sideline move 2... c5 directly on the board at 2. c4 enters the sideline and enables ArrowRight -> 3. d5
+    fireEvent.click(c4Btn);
+    fireEvent.click(screen.getByTestId("drop-c7c5"));
+    expect(screen.getByTestId("mock-chessboard").getAttribute("data-fen")).toBe(
+      "rnbqkb1r/pp1ppppp/5n2/2p5/2PP4/8/PP2PPPP/RNBQKBNR w KQkq - 0 3",
+    );
+    fireEvent.keyDown(window, { key: "ArrowRight" });
+    expect(screen.getByTestId("mock-chessboard").getAttribute("data-fen")).toBe(
+      "rnbqkb1r/pp1ppppp/5n2/2pP4/2P5/8/PP2PPPP/RNBQKBNR b KQkq - 0 3",
+    );
   });
 });

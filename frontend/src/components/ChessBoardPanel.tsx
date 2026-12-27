@@ -1,7 +1,7 @@
 import type { CSSProperties } from "react";
 import { Chessboard } from "react-chessboard";
 import type { Arrow, Square } from "react-chessboard/dist/chessboard/types";
-import { ChevronLeft, ChevronRight, RotateCcw, RefreshCw } from "lucide-react";
+import { ChevronLeft, ChevronRight, RotateCcw, RefreshCw, SkipBack, SkipForward } from "lucide-react";
 import type { BoardArrow, Side } from "../types/chess";
 
 const ARROW_COLOR_MAP: Record<BoardArrow["color"], string> = {
@@ -18,8 +18,10 @@ export interface ChessBoardPanelProps {
   highlights?: string[];
   onPieceDrop: (sourceSquare: string, targetSquare: string, piece: string) => boolean;
   onFlip?: () => void;
+  onFirst?: () => void;
   onPrev?: () => void;
   onNext?: () => void;
+  onLast?: () => void;
   onReset?: () => void;
   canPrev?: boolean;
   canNext?: boolean;
@@ -33,8 +35,10 @@ export function ChessBoardPanel({
   highlights = [],
   onPieceDrop,
   onFlip,
+  onFirst,
   onPrev,
   onNext,
+  onLast,
   onReset,
   canPrev = false,
   canNext = false,
@@ -70,18 +74,28 @@ export function ChessBoardPanel({
       </div>
       <div className="board-controls">
         <div className="btn-row">
+          {onFirst && (
+            <button type="button" onClick={onFirst} disabled={!canPrev} aria-label="처음으로" title="처음으로 (↑)">
+              <SkipBack size={15} />
+            </button>
+          )}
           {onPrev && (
-            <button type="button" onClick={onPrev} disabled={!canPrev} aria-label="이전 수">
+            <button type="button" onClick={onPrev} disabled={!canPrev} aria-label="이전 수" title="이전 수 (←)">
               <ChevronLeft size={16} />
             </button>
           )}
           {onNext && (
-            <button type="button" onClick={onNext} disabled={!canNext} aria-label="다음 수">
+            <button type="button" onClick={onNext} disabled={!canNext} aria-label="다음 수" title="다음 수 (→)">
               <ChevronRight size={16} />
             </button>
           )}
+          {onLast && (
+            <button type="button" onClick={onLast} disabled={!canNext} aria-label="끝으로" title="끝으로 (↓)">
+              <SkipForward size={15} />
+            </button>
+          )}
           {onReset && (
-            <button type="button" onClick={onReset} title="초기 보드로 돌아가기">
+            <button type="button" onClick={onReset} title="초기 보드로 비우기">
               <RotateCcw size={15} /> 초기화
             </button>
           )}

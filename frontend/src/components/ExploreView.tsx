@@ -91,6 +91,16 @@ function findNodeByPath(nodes: RepertoireNode[], pathUci: string[]): RepertoireN
   return found;
 }
 
+function extendFromNode(prefixPath: string[], node: RepertoireNode): string[] {
+  const full = [...prefixPath];
+  let curr: RepertoireNode | undefined = node.children[0];
+  while (curr) {
+    full.push(curr.move_uci);
+    curr = curr.children[0];
+  }
+  return full;
+}
+
 function formatCompactEval(cp: number | null, mateIn: number | null): string {
   if (mateIn !== null) return mateIn > 0 ? `M${mateIn}` : `-M${Math.abs(mateIn)}`;
   if (cp === null) return "—";
@@ -284,13 +294,13 @@ export function ExploreView({
           if (skipNextChapterBoardLoadRef.current) {
             skipNextChapterBoardLoadRef.current = false;
           } else if (nodes.length > 0) {
-            const { movesUci: mainPath, leaf } = extractMainlinePath(nodes);
+            const { movesUci: mainPath } = extractMainlinePath(nodes);
             setStartFen(INITIAL_FEN);
             setIsStandardStart(true);
             setMovesUci(mainPath);
-            setPlyIndex(mainPath.length);
-            setCoachArrows(leaf?.arrows ?? []);
-            setCoachHighlights(leaf?.highlights ?? []);
+            setPlyIndex(Math.min(1, mainPath.length));
+            setCoachArrows([]);
+            setCoachHighlights([]);
             setLastSummary(null);
           } else {
             resetBoardToStart();
@@ -314,7 +324,69 @@ export function ExploreView({
     [isStandardStart, treeNodes, currentMovesUci],
   );
 
-  // Keyboard ArrowLeft / ArrowRight navigation (ignoring inputs, modifier combos, and open dialogs)
+  const hasTreeContinuation =
+    isStandardStart &&
+    (plyIndex === 0 ? treeNodes.length > 0 : Boolean(activeBookNode && activeBookNode.children.length > 0));
+
+  const canPrev = plyIndex > 0;
+  const canNext = plyIndex < movesUci.length || hasTreeContinuation;
+
+  const stepFirst = useCallback(() => {
+    if (plyIndex === 0) return;
+    setPlyIndex(0);
+    clearPositionAnnotations(false);
+  }, [plyIndex, clearPositionAnnotations]);
+
+  const stepPrev = useCallback(() => {
+    if (plyIndex === 0) return;
+    setPlyIndex((i) => Math.max(0, i - 1));
+    clearPositionAnnotations(false);
+  }, [plyIndex, clearPositionAnnotations]);
+
+  const stepNext = useCallback(() => {
+    if (plyIndex < movesUci.length) {
+      setPlyIndex((i) => Math.min(movesUci.length, i + 1));
+      clearPositionAnnotations(false);
+      return;
+    }
+    if (!isStandardStart || treeNodes.length === 0) return;
+    if (plyIndex === 0) {
+      const { movesUci: mainPath } = extractMainlinePath(treeNodes);
+      setMovesUci(mainPath);
+      setPlyIndex(Math.min(1, mainPath.length));
+      clearPositionAnnotations(false);
+      return;
+    }
+    if (activeBookNode && activeBookNode.children.length > 0) {
+      const extended = extendFromNode(currentMovesUci, activeBookNode);
+      setMovesUci(extended);
+      setPlyIndex(currentMovesUci.length + 1);
+      clearPositionAnnotations(false);
+    }
+  }, [plyIndex, movesUci.length, isStandardStart, treeNodes, activeBookNode, currentMovesUci, clearPositionAnnotations]);
+
+  const stepLast = useCallback(() => {
+    if (movesUci.length > 0 && plyIndex < movesUci.length) {
+      setPlyIndex(movesUci.length);
+      clearPositionAnnotations(false);
+      return;
+    }
+    if (isStandardStart && treeNodes.length > 0) {
+      if (plyIndex === 0) {
+        const { movesUci: mainPath } = extractMainlinePath(treeNodes);
+        setMovesUci(mainPath);
+        setPlyIndex(mainPath.length);
+        clearPositionAnnotations(false);
+      } else if (activeBookNode && activeBookNode.children.length > 0) {
+        const extended = extendFromNode(currentMovesUci, activeBookNode);
+        setMovesUci(extended);
+        setPlyIndex(extended.length);
+        clearPositionAnnotations(false);
+      }
+    }
+  }, [movesUci.length, plyIndex, isStandardStart, treeNodes, activeBookNode, currentMovesUci, clearPositionAnnotations]);
+
+  // Capture-phase keyboard navigation: ←/→ step moves, ↑/Home start, ↓/End end
   useEffect(() => {
     function handleKeyDown(e: KeyboardEvent) {
       if (e.altKey || e.ctrlKey || e.metaKey) return;
@@ -331,17 +403,21 @@ export function ExploreView({
       }
       if (e.key === "ArrowLeft") {
         e.preventDefault();
-        setPlyIndex((i) => Math.max(0, i - 1));
-        clearPositionAnnotations(false);
+        stepPrev();
       } else if (e.key === "ArrowRight") {
         e.preventDefault();
-        setPlyIndex((i) => Math.min(movesUci.length, i + 1));
-        clearPositionAnnotations(false);
+        stepNext();
+      } else if (e.key === "ArrowUp" || e.key === "Home") {
+        e.preventDefault();
+        stepFirst();
+      } else if (e.key === "ArrowDown" || e.key === "End") {
+        e.preventDefault();
+        stepLast();
       }
     }
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [movesUci.length, clearPositionAnnotations]);
+    window.addEventListener("keydown", handleKeyDown, true);
+    return () => window.removeEventListener("keydown", handleKeyDown, true);
+  }, [stepPrev, stepNext, stepFirst, stepLast]);
 
   // Debounced, AbortController-cancellable live dual-engine analysis
   useEffect(() => {
@@ -398,9 +474,12 @@ export function ExploreView({
       });
       if (!move) return false;
       const uci = `${move.from}${move.to}${move.promotion ?? ""}`;
-      const nextMoves = [...currentMovesUci, uci];
-      setMovesUci(nextMoves);
-      setPlyIndex(nextMoves.length);
+      const nextPrefix = [...currentMovesUci, uci];
+      // If the played move matches a saved chapter node (mainline or sideline), follow its continuation!
+      const matchedNode = isStandardStart ? findNodeByPath(treeNodes, nextPrefix) : null;
+      const fullPath = matchedNode ? extendFromNode(nextPrefix, matchedNode) : nextPrefix;
+      setMovesUci(fullPath);
+      setPlyIndex(nextPrefix.length);
       clearPositionAnnotations(false);
       return true;
     } catch {
@@ -631,14 +710,10 @@ export function ExploreView({
             highlights={effectiveHighlights}
             onPieceDrop={handlePieceDrop}
             onFlip={() => setOrientation((prev) => (prev === "white" ? "black" : "white"))}
-            onPrev={() => {
-              setPlyIndex((i) => Math.max(0, i - 1));
-              clearPositionAnnotations(false);
-            }}
-            onNext={() => {
-              setPlyIndex((i) => Math.min(movesUci.length, i + 1));
-              clearPositionAnnotations(false);
-            }}
+            onFirst={stepFirst}
+            onPrev={stepPrev}
+            onNext={stepNext}
+            onLast={stepLast}
             onReset={() => {
               setStartFen(INITIAL_FEN);
               setIsStandardStart(true);
@@ -646,11 +721,11 @@ export function ExploreView({
               setPlyIndex(0);
               clearPositionAnnotations(true);
             }}
-            canPrev={plyIndex > 0}
-            canNext={plyIndex < movesUci.length}
+            canPrev={canPrev}
+            canNext={canNext}
             extraControls={
               <span className="muted" style={{ fontSize: "0.8rem" }}>
-                {currentMovesSan.length > 0 ? `${currentMovesSan.length}플라이` : "초기 보드"} · ←/→ 이동
+                {currentMovesSan.length > 0 ? `${currentMovesSan.length}/${movesUci.length}수` : "초기 보드"} · ←/→/↑/↓
               </span>
             }
           />
@@ -717,13 +792,14 @@ export function ExploreView({
           canSaveToRepertoire={canSaveToRepertoire}
           saveDisabledReason={saveDisabledReason}
           onSelectPath={(pathUci, node) => {
+            const fullPath = extendFromNode(pathUci, node);
             setStartFen(INITIAL_FEN);
             setIsStandardStart(true);
-            setMovesUci(pathUci);
+            setMovesUci(fullPath);
             setPlyIndex(pathUci.length);
             setLastSummary(null);
-            setCoachArrows(node.arrows || []);
-            setCoachHighlights(node.highlights || []);
+            setCoachArrows([]);
+            setCoachHighlights([]);
           }}
           onOpenSaveDialog={handleOpenSaveDialog}
           onRefresh={() => {
