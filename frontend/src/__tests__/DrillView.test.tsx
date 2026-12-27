@@ -58,6 +58,7 @@ const blackLine: DrillSessionLine = {
 describe("DrillView", () => {
   beforeEach(() => {
     vi.restoreAllMocks();
+    vi.spyOn(apiClient, "listChapters").mockResolvedValue([]);
     vi.spyOn(apiClient, "nextDrill").mockResolvedValue(blackLine);
   });
 
@@ -296,5 +297,57 @@ describe("DrillView", () => {
 
     fireEvent.click(screen.getByRole("button", { name: /탐구 보드에서 분석하기/i }));
     expect(onJump).toHaveBeenCalledWith(["e2e4", "c7c5"]);
+  });
+
+  it("passes initialChapterId to nextDrill and displays the active chapter title", async () => {
+    vi.spyOn(apiClient, "listChapters").mockResolvedValue([
+      {
+        id: 21,
+        repertoire_id: 2,
+        title: "Ch.1 어드밴스 대응",
+        subtitle: "",
+        theme: "advance",
+        sort_order: 0,
+        node_count: 6,
+        due_count: 3,
+        created_at: "",
+        updated_at: "",
+      },
+      {
+        id: 22,
+        repertoire_id: 2,
+        title: "Ch.2 클래시컬 대응",
+        subtitle: "",
+        theme: "classical",
+        sort_order: 1,
+        node_count: 6,
+        due_count: 2,
+        created_at: "",
+        updated_at: "",
+      },
+    ]);
+    const nextSpy = vi.spyOn(apiClient, "nextDrill").mockResolvedValue({
+      ...blackLine,
+      chapter_id: 22,
+      chapter_title: "Ch.2 클래시컬 대응",
+    });
+
+    render(
+      <DrillView
+        repertoires={[{ id: 2, name: "카로칸 흑", side: "black", created_at: "", updated_at: "", node_count: 12 }]}
+        activeRepertoireId={2}
+        initialChapterId={22}
+        userRating={1200}
+        skillTier="intermediate"
+        maiaElo={1450}
+        onJumpToExplore={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(nextSpy).toHaveBeenCalledWith(2, 22);
+      expect(screen.getByLabelText("드릴 대상 챕터")).toHaveValue("22");
+      expect(screen.getByText(/카로칸 흑 · Ch\.2 클래시컬 대응/)).toBeInTheDocument();
+    });
   });
 });

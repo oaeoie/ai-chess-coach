@@ -25,6 +25,7 @@ export function App() {
 
   const [repertoires, setRepertoires] = useState<Repertoire[]>([]);
   const [activeRepId, setActiveRepId] = useState<number | null>(null);
+  const [drillChapterId, setDrillChapterId] = useState<number | null>(null);
   const [exploreSeed, setExploreSeed] = useState<{ movesUci: string[]; fen?: string } | null>(null);
 
   const [newRepName, setNewRepName] = useState("");
@@ -166,14 +167,17 @@ export function App() {
               className={tab === "explore" ? "active" : ""}
               onClick={() => setTab("explore")}
             >
-              탐구 보드
+              오프닝 연구
             </button>
             <button
               type="button"
               role="tab"
               aria-selected={tab === "drill"}
               className={tab === "drill" ? "active" : ""}
-              onClick={() => setTab("drill")}
+              onClick={() => {
+                setDrillChapterId(null);
+                setTab("drill");
+              }}
             >
               <Swords size={14} style={{ verticalAlign: "middle", marginRight: 4 }} />
               드릴 연습
@@ -188,24 +192,24 @@ export function App() {
               onChange={(e) => setActiveRepId(e.target.value ? Number(e.target.value) : null)}
             >
               {repertoires.length === 0 ? (
-                <option value="">레퍼토리 없음</option>
+                <option value="">연구(레퍼토리) 없음</option>
               ) : (
                 repertoires.map((r) => (
                   <option key={r.id} value={r.id}>
-                    {r.side === "white" ? "♔ 백" : "♚ 흑"} · {r.name} ({r.node_count}수)
+                    {r.side === "white" ? "♔ 백" : "♚ 흑"} · {r.name} ({r.chapter_count ?? 0}챕터 · {r.node_count}수)
                   </option>
                 ))
               )}
             </select>
-            <button type="button" onClick={openNewRepModal} title="새 레퍼토리 만들기">
-              <Plus size={14} /> 새 레퍼토리
+            <button type="button" onClick={openNewRepModal} title="새 연구(레퍼토리) 만들기">
+              <Plus size={14} /> 새 연구
             </button>
             {activeRepId && (
               <button
                 type="button"
                 className="danger"
                 onClick={() => void handleDeleteActiveRepertoire()}
-                title="선택한 레퍼토리 삭제"
+                title="선택한 연구 삭제"
               >
                 <Trash2 size={14} />
               </button>
@@ -303,11 +307,19 @@ export function App() {
             maiaElo={settings.maia_elo}
             initialPosition={exploreSeed}
             onRepertoireChanged={() => void loadRepertoires()}
+            onSelectRepertoire={(repId) => setActiveRepId(repId)}
+            onDrillChapter={(repId, chapterId) => {
+              setActiveRepId(repId);
+              setDrillChapterId(chapterId);
+              setTab("drill");
+            }}
+            onOpenNewStudy={openNewRepModal}
           />
         ) : (
           <DrillView
             repertoires={repertoires}
             activeRepertoireId={activeRepId}
+            initialChapterId={drillChapterId}
             userRating={settings.user_rating}
             skillTier={settings.skill_tier}
             maiaElo={settings.maia_elo}

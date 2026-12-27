@@ -7,6 +7,7 @@ import type {
   BoardArrow,
   DrillSessionLine,
   Repertoire,
+  RepertoireChapter,
   SkillTier,
 } from "../types/chess";
 import { ChessBoardPanel } from "./ChessBoardPanel";
@@ -15,6 +16,7 @@ import { MarkdownText } from "./MarkdownText";
 export interface DrillViewProps {
   repertoires: Repertoire[];
   activeRepertoireId: number | null;
+  initialChapterId?: number | null;
   userRating: number;
   skillTier: SkillTier;
   maiaElo: number;
@@ -30,12 +32,15 @@ function extractPromotionPiece(piece?: string): "q" | "r" | "b" | "n" {
 export function DrillView({
   repertoires,
   activeRepertoireId,
+  initialChapterId = null,
   userRating,
   skillTier,
   maiaElo,
   onJumpToExplore,
 }: DrillViewProps) {
   const [scopeRepId, setScopeRepId] = useState<number | "all">(activeRepertoireId ?? "all");
+  const [chapters, setChapters] = useState<RepertoireChapter[]>([]);
+  const [scopeChapterId, setScopeChapterId] = useState<number | "all">(initialChapterId ?? "all");
   const [line, setLine] = useState<DrillSessionLine | null>(null);
   const [stepIdx, setStepIdx] = useState<number>(0);
   const [fen, setFen] = useState<string>(new Chess().fen());
@@ -56,12 +61,51 @@ export function DrillView({
   const [maiaThinking, setMaiaThinking] = useState<boolean>(false);
   const [sparringStatus, setSparringStatus] = useState<string | null>(null);
 
+  // Sync incoming initialChapterId / activeRepertoireId when jumping from a chapter
+  useEffect(() => {
+    if (initialChapterId !== null) {
+      if (activeRepertoireId !== null) {
+        setScopeRepId(activeRepertoireId);
+      }
+      setScopeChapterId(initialChapterId);
+    }
+  }, [initialChapterId, activeRepertoireId]);
+
   // Reset scope if selected repertoire was deleted
   useEffect(() => {
     if (scopeRepId !== "all" && !repertoires.some((r) => r.id === scopeRepId)) {
       setScopeRepId(activeRepertoireId ?? "all");
+      setScopeChapterId("all");
     }
   }, [repertoires, scopeRepId, activeRepertoireId]);
+
+  // Load chapters for the active drill repertoire
+  useEffect(() => {
+    if (scopeRepId === "all") {
+      setChapters([]);
+      setScopeChapterId("all");
+      return;
+    }
+    let active = true;
+    apiClient
+      .listChapters(scopeRepId)
+      .then((list) => {
+        if (!active) return;
+        setChapters(list);
+        setScopeChapterId((prev) => {
+          if (prev !== "all" && !list.some((c) => c.id === prev)) {
+            return "all";
+          }
+          return prev;
+        });
+      })
+      .catch(() => {
+        if (active) setChapters([]);
+      });
+    return () => {
+      active = false;
+    };
+  }, [scopeRepId]);
 
   const applyStepBoard = useCallback((session: DrillSessionLine, idx: number) => {
     const step = session.steps[idx];
@@ -87,7 +131,9 @@ export function DrillView({
     setAiExplanation(null);
     setAiError(null);
     try {
-      const next = await apiClient.nextDrill(scopeRepId === "all" ? null : scopeRepId);
+      const repParam = scopeRepId === "all" ? null : scopeRepId;
+      const chParam = repParam !== null && scopeChapterId !== "all" ? scopeChapterId : null;
+      const next = await apiClient.nextDrill(repParam, chParam);
       setLine(next);
       setStepIdx(0);
       if (next && next.steps.length > 0) {
@@ -99,7 +145,7 @@ export function DrillView({
     } finally {
       setLoading(false);
     }
-  }, [scopeRepId, applyStepBoard]);
+  }, [scopeRepId, scopeChapterId, applyStepBoard]);
 
   useEffect(() => {
     void loadNextLine();
@@ -274,6 +320,7 @@ export function DrillView({
                 onChange={(e) => {
                   const v = e.target.value;
                   setScopeRepId(v === "all" ? "all" : Number(v));
+                  setScopeChapterId("all");
                 }}
               >
                 <option value="all">오늘 복습할 라인 전체</option>
@@ -283,6 +330,24 @@ export function DrillView({
                   </option>
                 ))}
               </select>
+              {scopeRepId !== "all" && chapters.length > 0 && (
+                <select
+                  className="select-input"
+                  aria-label="드릴 대상 챕터"
+                  value={scopeChapterId}
+                  onChange={(e) => {
+                    const v = e.target.value;
+                    setScopeChapterId(v === "all" ? "all" : Number(v));
+                  }}
+                >
+                  <option value="all">이 연구 전체 챕터</option>
+                  {chapters.map((c, idx) => (
+                    <option key={c.id} value={c.id}>
+                      {idx + 1}. {c.title} ({c.due_count} 복습)
+                    </option>
+                  ))}
+                </select>
+              )}
               <button type="button" onClick={() => void loadNextLine()} disabled={loading}>
                 <Play size={14} /> 다음 라인
               </button>
@@ -297,8 +362,10 @@ export function DrillView({
             extraControls={
               line && (
                 <span className="muted">
-                  {line.repertoire_name} · 진행 {Math.min(stepIdx + (lineCompleted ? 1 : 0), line.steps.length)}/
-                  {line.steps.length} · 복습 대기 {line.due_count}개
+                  {line.repertoire_name}
+                  {line.chapter_title ? ` · ${line.chapter_title}` : ""} · 진행{" "}
+                  {Math.min(stepIdx + (lineCompleted ? 1 : 0), line.steps.length)}/{line.steps.length} · 복습 대기{" "}
+                  {line.due_count}개
                 </span>
               )
             }
