@@ -23,7 +23,7 @@ if errorlevel 1 (
 )
 
 echo [2/2] Maia-2 인간 예측 엔진을 설치합니다...
-"%PYTHON_EXE%" -m pip install --no-cache-dir --no-warn-script-location maia2
+"%PYTHON_EXE%" -m pip install --no-cache-dir --no-warn-script-location --no-build-isolation maia2
 if errorlevel 1 (
     echo [오류] Maia-2 설치 중 문제가 발생했습니다. 위 메시지를 확인해 주세요.
     pause

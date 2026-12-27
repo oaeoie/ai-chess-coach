@@ -78,14 +78,15 @@ jobs:
         shell: pwsh
         run: |
           $pyExe = Join-Path $PWD "dist\ai-chess-coach\runtime\python\python.exe"
+          & $pyExe -m pip install --no-cache-dir --no-warn-script-location setuptools wheel
           $reqsFile = Join-Path $env:RUNNER_TEMP "backend-reqs.txt"
           & $pyExe -c "import tomllib, pathlib; d = tomllib.loads(pathlib.Path('backend/pyproject.toml').read_text(encoding='utf-8')); pathlib.Path(r'$reqsFile').write_text('\n'.join(d['project']['dependencies']) + '\n', encoding='utf-8')"
-          & $pyExe -m pip install --no-cache-dir --no-warn-script-location -r $reqsFile
+          & $pyExe -m pip install --no-cache-dir --no-warn-script-location --no-build-isolation -r $reqsFile
 
           if ("${{ inputs.include_maia }}" -eq "true") {
             Write-Host "Installing CPU PyTorch + Maia-2 into portable bundle..."
             & $pyExe -m pip install --no-cache-dir --no-warn-script-location --index-url https://download.pytorch.org/whl/cpu "torch>=2.8,<2.9"
-            & $pyExe -m pip install --no-cache-dir --no-warn-script-location maia2
+            & $pyExe -m pip install --no-cache-dir --no-warn-script-location --no-build-isolation maia2
           }
 
       - name: Download official Windows Stockfish binary
@@ -144,14 +145,12 @@ jobs:
           $stage = Join-Path $PWD "dist\ai-chess-coach"
           $pyExe = Join-Path $stage "runtime\python\python.exe"
 
-          # Run full pytest suite using a temporary pytest install in runner temp
+          # Run full pytest suite using temporary test deps (python312._pth ignores PYTHONPATH, so inject via sys.path)
           $testDeps = Join-Path $env:RUNNER_TEMP "test-site"
-          & $pyExe -m pip install --no-cache-dir --target $testDeps pytest pytest-asyncio
-          $env:PYTHONPATH = "$testDeps;$PWD\backend"
-          & $pyExe -m pytest backend/tests -v
-          Remove-Item Env:PYTHONPATH
+          & $pyExe -m pip install --no-cache-dir --no-build-isolation --target $testDeps pytest pytest-asyncio
+          & $pyExe -c "import sys; sys.path.insert(0, r'$testDeps'); sys.path.insert(0, r'$PWD\backend'); import pytest; raise SystemExit(pytest.main(['backend/tests', '-v']))"
 
-          # Smoke-test the assembled portable bundle itself (zero extra PYTHONPATH)
+          # Smoke-test the assembled portable bundle itself (relies solely on python312._pth)
           Push-Location $stage
           & $pyExe -c "from fastapi.testclient import TestClient; from app.main import create_app; c = TestClient(create_app()); r1 = c.get('/'); r2 = c.get('/api/health'); print('HEALTH:', r2.json()); assert r1.status_code == 200 and 'AI 체스 코치' in r1.text; assert r2.status_code == 200 and r2.json()['stockfish_available'] is True; r3 = c.post('/api/analysis/position', json={'fen':'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1','moves_uci':[],'elo':1450,'skill_tier':'intermediate'}); assert r3.status_code == 200 and len(r3.json()['stockfish']['lines']) >= 1; print('PORTABLE BUNDLE SMOKE OK')"
           Remove-Item -Recurse -Force -ErrorAction SilentlyContinue (Join-Path $stage "data")
